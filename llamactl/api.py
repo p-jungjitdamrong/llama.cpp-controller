@@ -30,7 +30,7 @@ from . import __author__, __url__, __version__, hub
 from .config import Config, LaunchParams
 from .hub import Downloader
 from .imagegen import (COMPONENTS, WEIGHT_SUFFIXES, ImageGenerator, ImageParams,
-                        discover as discover_components, output_suffix)
+                        discover as discover_components, output_suffix, preset_only)
 from .metrics import Monitor
 from .models import ModelIndex
 from .supervisor import ServerInstance, SupervisorPool, find_external_servers
@@ -700,12 +700,38 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, f"missing file: {exc}") from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, str(exc)) from exc
-        # remember the components so the panel comes back the way it was left
+        # the panel comes back the way it was left, prompt and all. This is the
+        # panel's own scratch state and is deliberately not the model's saved
+        # default: generating is how you try something, and trying something
+        # should not change what the next API caller gets. Saving is a button.
         cfg.image_last = asdict(params)
-        if params.diffusion_model:
-            cfg.image_presets[params.diffusion_model] = asdict(params)
         cfg.save()
         return job.public()
+
+    @app.post("/api/images/defaults")
+    async def images_save_defaults(payload: dict = Body(...)) -> dict[str, Any]:
+        """Store the form's settings as this model's default, on purpose.
+
+        Only the setup half is kept. The prompt, reference images and seed in
+        the form belong to the picture being made, and a default that carried
+        them would hand the next API caller someone else's experiment.
+        """
+        params = ImageParams.from_dict(payload.get("params") or {})
+        model = params.diffusion_model or params.checkpoint
+        if not model:
+            raise HTTPException(400, "choose a model before saving its defaults")
+        cfg.image_presets[model] = preset_only(asdict(params))
+        cfg.save()
+        return {"model": model, "saved": cfg.image_presets[model]}
+
+    @app.delete("/api/images/defaults")
+    async def images_clear_defaults(model: str = "") -> dict[str, Any]:
+        """Forget a model's saved default, so its components are guessed again."""
+        if model not in (cfg.image_presets or {}):
+            raise HTTPException(404, f"nothing saved for {model!r}")
+        cfg.image_presets.pop(model)
+        cfg.save()
+        return {"model": model, "cleared": True}
 
     @app.post("/api/images/cancel")
     async def images_cancel(payload: dict = Body(default={})) -> dict[str, Any]:
@@ -1051,10 +1077,12 @@ def create_app(cfg: Config) -> FastAPI:
         """
         saved = (cfg.image_presets or {}).get(path)
         if saved:
-            return dict(saved)
+            return preset_only(saved)
         last = cfg.image_last or {}
         if last.get("diffusion_model") == path:
-            return dict(last)           # the panel ran this very model last
+            # the panel ran this very model last, so its components are right —
+            # but its prompt, reference image and seed belong to that one run
+            return preset_only(last)
         return guess_components(path)
 
     def apply_named_preset(data: dict[str, Any]) -> tuple[dict[str, Any], str]:

@@ -188,6 +188,10 @@
       <p class="empty" id="img-disabled" hidden></p>
 
       <div id="img-body" hidden>
+        <div class="img-bar">
+          <button id="img-help" class="btn small ghost" type="button"
+                  title="Show or hide the note under each setting">?</button>
+        </div>
         <div class="img-layout">
           <form id="img-form" class="img-form">
             <div class="params img-row">
@@ -299,6 +303,12 @@
                   <option>flux2</option><option>flux</option><option>discrete</option>
                   <option>karras</option><option>exponential</option><option>beta</option>
                 </select></label>
+              <label>Flash attention
+                <select id="img-fa" class="input">
+                  <option value="auto">auto</option>
+                  <option value="on">on</option>
+                  <option value="off">off</option>
+                </select></label>
               <label class="check"><input id="img-offload" type="checkbox" checked> offload to CPU</label>
               <label class="check"><input id="img-tiling" type="checkbox"> VAE tiling</label>
               <label class="full">Extra arguments
@@ -309,6 +319,10 @@
             <div class="img-actions">
               <button class="btn primary" id="img-generate" type="submit">Generate</button>
               <button class="btn danger" id="img-cancel" type="button" hidden>Stop</button>
+              <button class="btn" id="img-save-defaults" type="button"
+                      title="Make these settings this model's default. The prompt, reference
+images and seed are not saved — they belong to one picture."
+                      >Save as model default</button>
               <button class="btn" id="img-save-preset" type="button"
                       title="Store these settings under a name API callers can ask for"
                       >Save as API preset</button>

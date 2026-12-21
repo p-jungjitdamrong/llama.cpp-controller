@@ -975,7 +975,8 @@ const FIELD_HELP = {
   "img-scheduler": "How the noise level is spaced across the steps. Match it to the model family — flux2 for FLUX.2 — rather than picking by taste.",
   "img-offload": "Keep the weights in RAM and stream each part to the GPU as it is needed. On a shared-memory GPU this is usually faster overall, not slower: it leaves room for the decoder at the end instead of making it fight the weights for the same memory.",
   "img-tiling": "Decode the picture in tiles so the last step needs far less memory. Slower when you do not need it; the way to rescue a large image that dies at the end.",
-  "img-extra": "Any other sd-cli flag, passed through as typed. Example: --attn-type flash",
+  "img-fa": "Flash attention rewrites the attention step to hold less at once. On this Vega 10 it is worth about 13% and changes the numbers slightly, so a fixed seed gives a different picture with it on than off — same quality, not the same image. auto lets sd-cli decide.",
+  "img-extra": "Any other sd-cli flag, passed through as typed. Example: --conv-direct off",
   "img-lora-list": "Each ticked LoRA is appended to the prompt as <lora:name:weight>, which is how stable-diffusion.cpp takes them — there is no flag for it. Merging one costs extra memory and a little time on the first step.",
 };
 
@@ -994,6 +995,7 @@ function applyFieldHelp(show) {
     }
   }
   $("#btn-help").classList.toggle("on", show);
+  $("#img-help")?.classList.toggle("on", show);
 }
 
 function toggleFieldHelp() {
@@ -1887,6 +1889,27 @@ $("#preset-list").onclick = async (event) => {
 
 // The Images form is where a setup is actually tuned, so that is where it is
 // captured: retyping twenty fields into Settings would be the real work.
+// Generating no longer writes this: trying a prompt should not change what the
+// next API caller gets for the same model. Saving is this button and nothing else.
+$("#img-help").onclick = toggleFieldHelp;
+
+$("#img-save-defaults").onclick = async () => {
+  const form = imageParamsFromForm();
+  if (!form.diffusion_model && !form.checkpoint) {
+    return imgNote("Pick a model first.");
+  }
+  try {
+    const res = await api("/api/images/defaults", {
+      method: "POST",
+      body: JSON.stringify({ params: form }),
+    });
+    const name = res.model.split("/").pop();
+    imgNote(`Saved as the default for ${name}. The prompt and seed were not saved.`);
+  } catch (err) {
+    imgNote(err.message || "could not save the defaults");
+  }
+};
+
 $("#img-save-preset").onclick = async () => {
   const chosenModel = $("#img-diffusion").value;
   if (!chosenModel) return imgNote("Pick a diffusion model first.");
@@ -1900,8 +1923,8 @@ $("#img-save-preset").onclick = async () => {
     width: form.width, height: form.height, steps: form.steps,
     cfg_scale: form.cfg_scale, sampling_method: form.sampling_method,
     scheduler: form.scheduler, offload_to_cpu: form.offload_to_cpu,
-    vae_tiling: form.vae_tiling, extra_args: form.extra_args,
-    loras: form.loras,
+    flash_attn: form.flash_attn, vae_tiling: form.vae_tiling,
+    extra_args: form.extra_args, loras: form.loras,
   };
   const config = state.settings?.config || state.info?.config || {};
   const presets = { ...(config.api_presets || {}), [name]: preset };
@@ -2001,11 +2024,31 @@ function applyImageParams(p) {
   $("#img-sampler").value = p.sampling_method || "euler";
   $("#img-scheduler").value = p.scheduler || "flux2";
   $("#img-offload").checked = p.offload_to_cpu !== false;
+  $("#img-fa").value = p.flash_attn || "auto";
   $("#img-tiling").checked = !!p.vae_tiling;
   $("#img-extra").value = p.extra_args || "";
   if (imgState.config) {
     renderLoras(imgState.config.components?.loras || [], p.loras || []);
   }
+}
+
+// Switching model must not take the prompt with it. These are the fields a
+// model's saved default is allowed to touch — the same split the server keeps,
+// since a default that moved the prompt would discard work already typed.
+function applyImageSettings(p) {
+  if (!p) return;
+  if (p.llm) $("#img-llm").value = p.llm;
+  if (p.vae) $("#img-vae").value = p.vae;
+  if (p.width) $("#img-width").value = p.width;
+  if (p.height) $("#img-height").value = p.height;
+  if (p.steps) $("#img-steps").value = p.steps;
+  if (p.cfg_scale !== undefined) $("#img-cfg").value = p.cfg_scale;
+  if (p.sampling_method) $("#img-sampler").value = p.sampling_method;
+  if (p.scheduler) $("#img-scheduler").value = p.scheduler;
+  if (p.offload_to_cpu !== undefined) $("#img-offload").checked = p.offload_to_cpu !== false;
+  if (p.flash_attn) $("#img-fa").value = p.flash_attn;
+  if (p.vae_tiling !== undefined) $("#img-tiling").checked = !!p.vae_tiling;
+  if (p.extra_args !== undefined) $("#img-extra").value = p.extra_args || "";
 }
 
 async function loadImages() {
@@ -2030,7 +2073,7 @@ async function loadImages() {
 // A diffusion model remembers its own settings, the way chat models do
 $("#img-diffusion").onchange = () => {
   const preset = (imgState.config?.presets || {})[$("#img-diffusion").value];
-  if (preset) applyImageParams(preset);
+  if (preset) applyImageSettings(preset);
 };
 
 function renderRefs() {
@@ -2089,6 +2132,7 @@ function imageParamsFromForm() {
     sampling_method: $("#img-sampler").value,
     scheduler: $("#img-scheduler").value,
     offload_to_cpu: $("#img-offload").checked,
+    flash_attn: $("#img-fa").value,
     vae_tiling: $("#img-tiling").checked,
     extra_args: $("#img-extra").value,
   };

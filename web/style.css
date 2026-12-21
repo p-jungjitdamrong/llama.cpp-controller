@@ -787,3 +787,5 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 .img-pick .img-del:hover { color: var(--red); background: var(--red-soft); }
 .img-lora-foot { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 .img-lora-foot p { flex: 1; min-width: 0; }
+
+.img-bar { display: flex; justify-content: flex-end; margin-bottom: var(--space-2); }

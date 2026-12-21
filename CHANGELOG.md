@@ -102,6 +102,25 @@ an existing `config.json` is called out under **Changed**.
 
 ### Fixed
 
+- Generating no longer rewrites a model's saved settings. Every **Generate**
+  used to store the whole form under that model, prompt and reference images
+  and seed included, so trying something was indistinguishable from saving it —
+  and the result was inherited by API callers who named that model. Saving is
+  now a **Save as model default** button, and it keeps only the setup half:
+  components, size, steps, sampler, scheduler and flags. The panel still comes
+  back the way it was left, from its own scratch record.
+- Switching diffusion model no longer wipes the prompt you just typed. It
+  applies that model's settings and leaves everything describing the picture
+  alone.
+- Flash attention had no control in the Images form at all, and the form did
+  not send the field, so the panel always ran with `auto` whatever was in the
+  config. There is a selector now. Measured on a Vega 10 at 512×768 in 4 steps
+  it is worth about 13% — and it changes the numbers, so a fixed seed gives a
+  different picture with it on than off.
+- **Save as API preset** left `flash_attn` out of what it stored.
+- The toggle that hides the explanation under each field only existed in the
+  Launch panel, nowhere near the Images form it also controls. The Images tab
+  has its own now, sharing the same state.
 - A LoRA named both by the request and by hand in the prompt was applied at the
   sum of the two weights. `sd-cli` keys adapters by resolved path and does
   `lora_map[key] += weight`, so a preset carrying one at 1.0 plus a caller who

@@ -244,6 +244,27 @@ def lora_suffix(loras: list[dict[str, Any]], prompt: str = "",
     return "".join(tags)
 
 
+# What a saved per-model default is allowed to cover. Everything else in
+# ImageParams describes one picture rather than a setup — the prompt, a
+# reference image, a seed, an init image and its strength — and inheriting any
+# of it is how the panel's last experiment ends up in the next caller's
+# request. LoRAs and the negative prompt sit on the picture side of that line
+# for the same reason: they change what is in the frame, not how the model is
+# run. An API preset can still name them outright.
+PRESET_FIELDS = frozenset({
+    "diffusion_model", "checkpoint", "llm", "vae",
+    "width", "height", "steps", "cfg_scale",
+    "sampling_method", "scheduler",
+    "offload_to_cpu", "flash_attn", "vae_tiling", "threads",
+    "extra_args", "output_format",
+})
+
+
+def preset_only(data: dict[str, Any] | None) -> dict[str, Any]:
+    """The setup half of a saved form, with the parts describing one picture dropped."""
+    return {k: v for k, v in (data or {}).items() if k in PRESET_FIELDS}
+
+
 @dataclass
 class ImageParams:
     """Everything the panel can set for one generation."""
