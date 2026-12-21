@@ -13,6 +13,7 @@ directory prepared by following them is picked up without configuration:
       text_encoders/     the prompt encoder   (--llm)
       vae/               the decoder          (--vae)
       loras/             optional adapters    (<lora:name:weight>)
+      checkpoints/       a whole SD 1.x/SDXL model in one file (-m), instead of the three above
 """
 
 # SPDX-License-Identifier: Apache-2.0
@@ -122,6 +123,9 @@ class ImageParams:
     """Everything the panel can set for one generation."""
 
     diffusion_model: str = ""
+    # a single-file SD 1.x/SDXL checkpoint (-m); used instead of diffusion_model + llm + vae.
+    # Not called `model`: the OpenAI API already uses that key for a name, not a path.
+    checkpoint: str = ""
     llm: str = ""
     vae: str = ""
     # [{"path": ..., "weight": 1.0}] — a LoRA is useless without its strength
@@ -130,6 +134,9 @@ class ImageParams:
     negative_prompt: str = ""
     # reference images for an edit — FLUX.2 Klein takes one or more with -r
     ref_images: list[str] = field(default_factory=list)
+    # img2img: start from this picture instead of noise (-i), keeping 1 - strength of it
+    init_image: str = ""
+    strength: float = 0.75
     width: int = 512
     height: int = 512
     steps: int = 3
@@ -272,6 +279,8 @@ class ImageGenerator:
 
     def build_argv(self, params: ImageParams) -> list[str]:
         argv = [str(self.binary())]
+        if params.checkpoint:
+            argv += ["-m", params.checkpoint]
         if params.diffusion_model:
             argv += ["--diffusion-model", params.diffusion_model]
         if params.llm:
@@ -280,6 +289,9 @@ class ImageGenerator:
             argv += ["--vae", params.vae]
         for ref in params.ref_images:
             argv += ["-r", ref]
+        if params.init_image:
+            argv += ["-i", params.init_image,
+                     "--strength", str(max(0.0, min(1.0, float(params.strength))))]
         # stable-diffusion.cpp has no --lora flag: a LoRA is named inside the
         # prompt as <lora:stem:weight> and looked up by stem in this directory.
         lora_dir = Path(self.cfg.sd_model_dir).expanduser() / "loras"
@@ -319,14 +331,14 @@ class ImageGenerator:
         ok, why = self.ready()
         if not ok:
             raise RuntimeError(why)
-        if not params.diffusion_model and not params.extra_args:
-            raise ValueError("a diffusion model is required")
+        if not params.diffusion_model and not params.checkpoint and not params.extra_args:
+            raise ValueError("a diffusion model or checkpoint is required")
         if not queue and self.current() is not None:
             raise RuntimeError("a generation is already running")
 
         lora_paths = [entry["path"] for entry in params.loras]
-        for path in [params.diffusion_model, params.llm, params.vae,
-                     *lora_paths, *params.ref_images]:
+        for path in [params.checkpoint, params.diffusion_model, params.llm, params.vae,
+                     *lora_paths, *params.ref_images, params.init_image]:
             if path and not Path(path).expanduser().is_file():
                 raise FileNotFoundError(path)
 
@@ -335,7 +347,7 @@ class ImageGenerator:
         # merging a LoRA stages a second copy of the weights it touches, so the
         # adapters are counted in as well rather than treated as free
         needed = sum(Path(p).expanduser().stat().st_size for p in
-                     (params.diffusion_model, params.llm, params.vae, *lora_paths)
+                     (params.checkpoint, params.diffusion_model, params.llm, params.vae, *lora_paths)
                      if p) // (1 << 20)
         if available_mb() < needed + 1024:
             raise MemoryError(

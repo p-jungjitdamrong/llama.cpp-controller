@@ -293,9 +293,16 @@ finished, which on modest hardware means a minute or more — set a long timeout
 | POST | `/v1/images/generations` | JSON: `prompt`, `model?`, `n?`, `size?`, `response_format?` |
 | POST | `/v1/images/edits` | multipart (`image`, `prompt`) or JSON with a base64 `image` |
 
-`model` is matched against the installed diffusion models by path, filename or
-stem; anything else falls back to the last one used, because callers send
-whatever their config happens to say. `size` is `WIDTHxHEIGHT`. `n` is capped at
+`model` is matched against the installed diffusion models, then the single-file
+checkpoints under `checkpoints/` (SD 1.x/SDXL, run with `-m`), by path, filename
+or stem; anything else falls back to the last diffusion model used, because
+callers send whatever their config happens to say. Any other field of the
+Images tab (`steps`, `cfg_scale`, `seed`, `sampling_method`, `scheduler`,
+`loras`, `negative_prompt`) can be sent too; what is left out comes from the
+tab's last run for a diffusion model, or from the defaults for a checkpoint.
+`loras` may name files by stem (`[{"path": "lcm-lora-sdv1-5", "weight": 1}]`).
+An edit sent to a checkpoint, which has no reference-image input, becomes
+img2img from the first picture (`-i`, `strength` 0.75 unless given). `size` is `WIDTHxHEIGHT`. `n` is capped at
 4 — each one is a full diffusion run on your machine, not a cloud batch — and
 each gets its own seed. `response_format` is `b64_json` (the default) or `url`.
 

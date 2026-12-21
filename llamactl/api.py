@@ -745,30 +745,54 @@ def create_app(cfg: Config) -> FastAPI:
                 fields[name] = payload.decode("utf-8", "replace")
         return fields
 
-    def resolve_diffusion_model(wanted: str) -> str:
-        """Map an OpenAI `model` name onto one of the installed checkpoints.
+    def resolve_model(wanted: str) -> tuple[str, str]:
+        """Map an OpenAI `model` name onto an installed model: ("diffusion" | "checkpoint", path).
 
-        Callers send whatever their config says — often a name from another
-        service entirely — so a miss falls back to the last model used rather
-        than failing a request that is otherwise fine.
+        Diffusion models (FLUX and the like, three files) are looked up first, then
+        single-file checkpoints (SD 1.x/SDXL). Callers send whatever their config says —
+        often a name from another service entirely — so a miss falls back to the last
+        diffusion model used rather than failing a request that is otherwise fine.
         """
-        installed = discover_components(cfg.sd_model_dir).get("diffusion_models", [])
+        found = discover_components(cfg.sd_model_dir)
         wanted = (wanted or "").strip()
-        for entry in installed:
-            if wanted in (entry["path"], entry["name"], Path(entry["name"]).stem):
-                return entry["path"]
+        for kind, key in (("diffusion", "diffusion_models"), ("checkpoint", "checkpoints")):
+            for entry in found.get(key, []):
+                if wanted in (entry["path"], entry["name"], Path(entry["name"]).stem):
+                    return kind, entry["path"]
         last = (cfg.image_last or {}).get("diffusion_model")
         if last and Path(last).is_file():
-            return last
-        if installed:
-            return installed[0]["path"]
+            return "diffusion", last
+        if found.get("diffusion_models"):
+            return "diffusion", found["diffusion_models"][0]["path"]
         raise HTTPException(400, f"no diffusion model installed under {cfg.sd_model_dir}")
 
+    def resolve_lora(entry: dict[str, Any]) -> dict[str, Any]:
+        """A LoRA given by file name or stem (an API caller does not know our paths) -> its path."""
+        path = str(entry.get("path") or "")
+        if path and Path(path).expanduser().is_absolute():
+            return entry
+        for found in discover_components(cfg.sd_model_dir).get("loras", []):
+            if path in (found["name"], Path(found["name"]).stem):
+                return {**entry, "path": found["path"]}
+        raise HTTPException(400, f"no LoRA named {path!r} under {cfg.sd_model_dir}/loras")
+
     def image_params_for_request(data: dict[str, Any]) -> ImageParams:
-        base = dict(cfg.image_last or {})
+        kind, path = resolve_model(str(data.get("model") or ""))
+        if kind == "checkpoint":
+            # the panel's last run is a FLUX setup (text encoder, VAE, flux2 scheduler) that
+            # would break a checkpoint: start from the defaults instead, without a scheduler
+            base: dict[str, Any] = {"scheduler": ""}
+        else:
+            base = dict(cfg.image_last or {})
         base.update({k: v for k, v in data.items() if v is not None})
         params = ImageParams.from_dict(base)
-        params.diffusion_model = resolve_diffusion_model(str(data.get("model") or ""))
+        params.loras = [resolve_lora(entry) for entry in params.loras]
+        if kind == "checkpoint":
+            params.checkpoint, params.diffusion_model = path, ""
+            params.llm = params.vae = ""
+        else:
+            params.diffusion_model, params.checkpoint = path, ""
+        params.init_image = ""  # only set from an uploaded picture below, never a caller's path
         size = str(data.get("size") or "").strip().lower()
         if size and size != "auto":
             # reject anything unparseable rather than quietly keeping the
@@ -864,7 +888,11 @@ def create_app(cfg: Config) -> FastAPI:
 
         params = image_params_for_request(data)
         params.prompt = str(data["prompt"])
-        params.ref_images = paths
+        if params.checkpoint:
+            # SD 1.x/SDXL have no reference-image input: edit the first picture as img2img
+            params.ref_images, params.init_image = [], paths[0]
+        else:
+            params.ref_images = paths
         return await render_images(params, image_count(data.get("n")),
                                    str(data.get("response_format") or "b64_json") == "url",
                                    request)

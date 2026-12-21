@@ -23,6 +23,9 @@ an existing `config.json` is called out under **Changed**.
 - OpenAI-compatible `POST /v1/images/generations` and `POST /v1/images/edits`,
   so anything that already talks to an image API can point at the panel instead.
   `/v1/images/edits` takes OpenAI's multipart form or JSON with a base64 image.
+- Single-file SD 1.x/SDXL checkpoints from `checkpoints/` over the image API
+  (`-m`), with img2img (`-i`/`--strength`) when an edit is sent to one, and
+  LoRAs named by file name or stem, so a caller does not need the host's paths.
 - A generation is refused with `507` when the weights would not fit in the RAM
   that is left, instead of taking the machine into swap. On a 13 GB box a 4B
   diffusion model and its text encoder do not share well with a loaded LLM.
