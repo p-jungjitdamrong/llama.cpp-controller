@@ -153,18 +153,94 @@ def normalise_lora(entry: Any) -> dict[str, Any]:
     return {"path": path, "weight": round(max(-4.0, min(4.0, weight)), 3)}
 
 
-def lora_suffix(loras: list[dict[str, Any]]) -> str:
-    """The `<lora:stem:weight>` tags that go on the end of the prompt."""
+# sd-cli's own prompt syntax, as its parser reads it: the name is taken
+# relative to --lora-model-dir unless it is absolute, a missing extension is
+# filled in from this list, and `|high_noise|` selects a separate set.
+_PROMPT_LORA = re.compile(r"<lora:([^:>]+):([^>]+)>")
+_LORA_EXTS = (".gguf", ".safetensors", ".pt", ".ckpt")
+_HIGH_NOISE = "|high_noise|"
+
+
+def lora_key(name: str, lora_dir: Path | None = None) -> str:
+    """What sd-cli will key this adapter by, so two spellings of it compare equal.
+
+    Its parser resolves the name to a path and uses that as the map key, so
+    `face`, `face.safetensors` and the absolute path are all one adapter — and
+    it is worth knowing which, because repeats do not overwrite: the parser
+    does `lora_map[key] += weight` and applies the sum.
+    """
+    raw = str(name).strip()
+    high = raw.startswith(_HIGH_NOISE)
+    if high:
+        raw = raw[len(_HIGH_NOISE):]
+    resolved = Path(raw).expanduser()
+    if not resolved.is_absolute() and lora_dir is not None:
+        resolved = Path(lora_dir).expanduser() / resolved
+    if not resolved.exists():
+        for ext in _LORA_EXTS:
+            # appended, not substituted, the way sd-cli does it: a file called
+            # `style.v2` becomes `style.v2.safetensors`, not `style.safetensors`
+            candidate = Path(str(resolved) + ext)
+            if candidate.exists():
+                resolved = candidate
+                break
+    # the two sets are kept apart by the parser, so the same file in both is
+    # genuinely two adapters rather than a repeat
+    return ("|high_noise|" if high else "") + os.path.normpath(str(resolved))
+
+
+def lora_tag_name(path: str, lora_dir: Path | None = None) -> str:
+    """How to spell an adapter inside the prompt so sd-cli finds that same file.
+
+    A file sitting directly in the LoRA directory is named by its stem, which is
+    what the syntax is for and what the panel has always written — keeping that
+    form means the prompt recorded in a PNG's metadata does not change shape for
+    anyone. Anything else — a subdirectory, or an absolute path somewhere else
+    entirely — is named in full, extension included, because a bare stem would
+    send sd-cli looking in the wrong place and a LoRA it cannot find is a
+    warning in its log rather than a failed run. The extension is kept in that
+    case rather than trimmed to match the flat one: sd-cli tries the exact path
+    before it guesses, so the longer spelling is the one that cannot miss.
+    """
+    resolved = Path(path).expanduser()
+    if lora_dir is not None:
+        root = Path(lora_dir).expanduser()
+        if resolved.parent == root:
+            return resolved.stem
+        with contextlib.suppress(ValueError):
+            return resolved.relative_to(root).as_posix()
+    return resolved.as_posix()
+
+
+def lora_suffix(loras: list[dict[str, Any]], prompt: str = "",
+                lora_dir: Path | None = None) -> str:
+    """The `<lora:name:weight>` tags that go on the end of the prompt.
+
+    An adapter the prompt already names by hand is left out, and so is a repeat
+    within the list itself. Both matter because sd-cli adds the weights of
+    repeats together: a preset carrying a LoRA at 1.0, with a caller that wrote
+    `<lora:same:0.8>` into the prompt, would otherwise be applied at 1.8 — an
+    over-cooked picture with nothing in the log to explain it.
+
+    The prompt's own tag wins, which is the same rule the rest of the request
+    follows: what the caller spelled out beats what a preset supplied.
+    """
+    seen = {lora_key(match.group(1), lora_dir)
+            for match in _PROMPT_LORA.finditer(prompt or "")}
     tags = []
     for entry in loras:
-        stem = Path(entry["path"]).stem
-        if not stem:
+        name = lora_tag_name(entry["path"], lora_dir)
+        if not name:
             continue
-        if any(ch in stem for ch in "<>:"):
+        if any(ch in name for ch in "<>:"):
             # the tag has no escape for these, so a file named with one would
             # be silently mis-parsed into a different LoRA or none at all
-            raise ValueError(f"rename {stem!r}: a LoRA filename cannot contain < > or :")
-        tags.append(f"<lora:{stem}:{entry['weight']:g}>")
+            raise ValueError(f"rename {name!r}: a LoRA filename cannot contain < > or :")
+        key = lora_key(entry["path"], lora_dir)
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(f"<lora:{name}:{entry['weight']:g}>")
     return "".join(tags)
 
 
@@ -350,14 +426,17 @@ class ImageGenerator:
         if params.mask:
             argv += ["--mask", params.mask]
         # stable-diffusion.cpp has no --lora flag: a LoRA is named inside the
-        # prompt as <lora:stem:weight> and looked up by stem in this directory.
+        # prompt as <lora:name:weight>, where the name is a path under this
+        # directory (its extension optional) or an absolute one.
         lora_dir = Path(self.cfg.sd_model_dir).expanduser() / "loras"
         if lora_dir.is_dir():
             # passed whenever the directory exists, so a prompt that spells the
             # syntax out by hand works too — the API has nowhere else to put it
             argv += ["--lora-model-dir", str(lora_dir)]
         argv += [
-            "-p", params.prompt + lora_suffix(params.loras),
+            # the prompt goes in too: a tag already written there names an
+            # adapter this must not append a second time
+            "-p", params.prompt + lora_suffix(params.loras, params.prompt, lora_dir),
             "-W", str(params.width),
             "-H", str(params.height),
             "--steps", str(params.steps),
