@@ -29,6 +29,9 @@ an existing `config.json` is called out under **Changed**.
 - A generation is refused with `507` when the weights would not fit in the RAM
   that is left, instead of taking the machine into swap. On a 13 GB box a 4B
   diffusion model and its text encoder do not share well with a loaded LLM.
+- Click a picture to see it full size in a dialog — Escape, the close button or
+  the backdrop dismisses it — and a delete button on each thumbnail, which asks
+  first because the file does not come back.
 - LoRAs: tick the adapters to apply and set each one's strength. They are
   appended to the prompt as `<lora:name:weight>` with `--lora-model-dir`
   pointing at `loras/`, which is how stable-diffusion.cpp takes them — there is
@@ -39,6 +42,12 @@ an existing `config.json` is called out under **Changed**.
 - The browser no longer serves yesterday's dashboard after an upgrade. The panel
   has no build step, so `app.js` and `style.css` are now stamped with their
   modification time when the page is served.
+- The Images tab no longer flickers. A finished job asked for a job list, which
+  re-rendered the finished job, which asked again — an endless loop that polled
+  the API flat out and rebuilt the picture on every pass, with a fresh
+  cache-busting URL each time so the browser re-fetched it. The preview is now
+  redrawn only when the filename changes, and the gallery only when the list
+  does.
 
 ## [0.4.2] — 2026-12-21
 

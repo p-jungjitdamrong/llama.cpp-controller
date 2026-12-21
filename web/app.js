@@ -1555,7 +1555,7 @@ $$(".tab").forEach((tab) => {
 
 /* ------------------------------------------------------------------ images */
 
-const imgState = { refs: [], config: null, job: null };
+const imgState = { refs: [], config: null, job: null, shown: null, gallerySig: null };
 
 function imgOption(entry, selected) {
   const mb = entry.size > 0 ? ` (${(entry.size / 1e9).toFixed(2)} GB)` : "";
@@ -1708,6 +1708,24 @@ function imageParamsFromForm() {
   };
 }
 
+function openShot(name) {
+  $("#img-modal-img").src = `/api/images/file/${encodeURIComponent(name)}`;
+  $("#img-modal-name").textContent = name;
+  $("#img-modal").showModal();
+}
+
+function closeShot() {
+  $("#img-modal").close();
+  $("#img-modal-img").removeAttribute("src");   // stop it decoding while hidden
+}
+
+$("#img-modal-x").onclick = closeShot;
+$("#img-modal").onclick = (e) => {
+  // clicking the backdrop lands on the dialog itself, never on its children
+  if (e.target === $("#img-modal")) closeShot();
+};
+$("#img-modal").addEventListener("close", () => $("#img-modal-img").removeAttribute("src"));
+
 function renderImageJob(job) {
   imgState.job = job;
   const running = job && (job.status === "running" || job.status === "queued");
@@ -1737,12 +1755,16 @@ function renderImageJob(job) {
   if (job.error) bits.push(job.error);
   $("#img-progress-text").textContent = bits.join(" — ");
 
-  if (job.status === "done" && job.output) {
+  // Rebuilding this on every websocket tick re-downloads the picture and
+  // swaps the element out from under the browser, which reads as a flicker.
+  // The filename is unique per generation, so the only thing worth watching
+  // is whether it changed.
+  if (job.status === "done" && job.output && imgState.shown !== job.output) {
+    imgState.shown = job.output;
+    const url = `/api/images/file/${encodeURIComponent(job.output)}`;
     $("#img-preview").innerHTML =
-      `<a href="/api/images/file/${encodeURIComponent(job.output)}" target="_blank" rel="noopener">
-         <img src="/api/images/file/${encodeURIComponent(job.output)}?t=${Date.now()}" alt="">
-       </a>`;
-    refreshImageJobs();
+      `<button class="shot-open" data-shot="${escapeHtml(job.output)}"><img src="${url}" alt=""></button>`;
+    refreshImageJobs();   // safe: only reached once per finished picture
   }
 }
 
@@ -1751,16 +1773,49 @@ async function refreshImageJobs() {
   const latest = (data.jobs || [])[0];
   if (latest) renderImageJob(latest);
   const gallery = data.gallery || [];
+  const signature = gallery.map((g) => g.name).join("\u0000");
+  if (signature === imgState.gallerySig) return;   // same pictures, leave the DOM alone
+  imgState.gallerySig = signature;
   $("#img-gallery").innerHTML = gallery.length
     ? gallery.map((g) => `
         <figure class="shot">
-          <a href="/api/images/file/${encodeURIComponent(g.name)}" target="_blank" rel="noopener">
+          <button class="shot-open" data-shot="${escapeHtml(g.name)}">
             <img loading="lazy" src="/api/images/file/${encodeURIComponent(g.name)}" alt="">
-          </a>
+          </button>
+          <button class="shot-x" data-del="${escapeHtml(g.name)}"
+                  title="Delete this image" aria-label="Delete ${escapeHtml(g.name)}">&times;</button>
           <figcaption class="tiny dim">${escapeHtml(g.name)}</figcaption>
         </figure>`).join("")
     : `<p class="empty">No images yet.</p>`;
+
 }
+
+// One delegated listener, so tiles drawn later are live without rewiring and
+// an early return from refreshImageJobs can never leave a dead button behind.
+$("#tab-images").addEventListener("click", async (e) => {
+  const open = e.target.closest(".shot-open");
+  if (open) return openShot(open.dataset.shot);
+
+  const del = e.target.closest(".shot-x");
+  if (!del) return;
+  const name = del.dataset.del;
+  // removing the file cannot be undone, so the browser asks first
+  if (!confirm(`Delete ${name}? This removes the file from disk.`)) return;
+  del.disabled = true;
+  try {
+    await api("/api/images/delete", { method: "POST", body: JSON.stringify({ name }) });
+    if (imgState.shown === name) {        // the preview was showing it
+      imgState.shown = null;
+      $("#img-preview").innerHTML = "";
+    }
+    if ($("#img-modal").open && $("#img-modal-name").textContent === name) closeShot();
+    imgState.gallerySig = null;           // force the list to redraw
+    await refreshImageJobs();
+  } catch (err) {
+    del.disabled = false;
+    alert(`Could not delete ${name}: ${err.message}`);
+  }
+});
 
 $("#img-form").onsubmit = async (event) => {
   event.preventDefault();

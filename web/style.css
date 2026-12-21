@@ -404,6 +404,16 @@ select.input { cursor: pointer; }
 }
 .ref-x:hover { color: var(--danger); }
 
+.shot { position: relative; }
+.shot-x {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px;
+  border: 0; border-radius: 4px; cursor: pointer; line-height: 1; font-size: 15px;
+  background: rgba(0, 0, 0, .55); color: #fff; opacity: 0; transition: opacity .12s;
+}
+.shot:hover .shot-x, .shot-x:focus-visible { opacity: 1; }
+.shot-x:hover { background: var(--danger); }
+.shot-x[disabled] { opacity: .4; cursor: default; }
+
 .img-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .img-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .img-progress .bar { margin-bottom: 5px; }
@@ -430,3 +440,25 @@ select.input { cursor: pointer; }
   border-radius: 5px; border: 1px solid var(--border); background: var(--bg-soft);
 }
 .shot figcaption { margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Full-size view. <dialog> brings Escape, the backdrop and focus handling
+   with it, so none of that is re-implemented here. */
+.shot-modal {
+  border: 1px solid var(--border); border-radius: 9px; padding: 10px;
+  background: var(--bg-card); color: var(--fg);
+  max-width: min(94vw, 1100px); max-height: 92vh; overflow: auto;
+}
+.shot-modal::backdrop { background: rgba(0, 0, 0, .72); }
+.shot-modal img {
+  display: block; max-width: 100%; max-height: calc(92vh - 60px);
+  margin: 0 auto; border-radius: 5px;
+}
+.shot-modal p { margin: 7px 0 0; text-align: center; word-break: break-all; }
+.shot-modal-x {
+  position: sticky; top: 0; float: right; z-index: 1;
+  width: 28px; height: 28px; border: 0; border-radius: 5px; cursor: pointer;
+  font-size: 19px; line-height: 1; background: var(--bg-soft); color: var(--fg);
+}
+.shot-modal-x:hover { background: var(--danger); color: #fff; }
+.shot-open { border: 0; padding: 0; background: none; cursor: zoom-in; display: block; width: 100%; }
+.shot-open img { display: block; width: 100%; }
