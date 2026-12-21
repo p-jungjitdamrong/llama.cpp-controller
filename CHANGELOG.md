@@ -74,8 +74,11 @@ an existing `config.json` is called out under **Changed**.
   rewrites it, and finding that `stable-diffusion.cpp` links its own `ggml`
   and had never received the tile patch — one call accounted for 86.9% of
   image generation, and fixing it was worth 1.77× at equal power, bit-exact.
-  It also records what the measurement cost: polling the power registers
-  every two seconds made the workload 30% slower than leaving it alone.
+  A third round takes it to 2.38× by reserving the compute buffer's space in
+  the VRAM window before the weights are staged, rather than letting them fill
+  it first. It also records what the measurement cost: polling the power
+  registers every two seconds made the workload 30% slower than leaving it
+  alone, and lists the ideas that were tried and dropped.
 
 ### Changed
 

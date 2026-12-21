@@ -9,9 +9,10 @@ Measured on Ubuntu 26.04, Linux 7.0, Mesa 26.0.3 (RADV), llama.cpp
 that one machine; the reasoning generalises to any GCN-era APU, the
 specific constants do not.
 
-It covers three rounds: a driver and kernel pass, a Vulkan shader
-patch, and — after turning Secure Boot off — raising the power limit
-and carrying the same shader patch into the image generator.
+It covers four rounds: a driver and kernel pass, a Vulkan shader
+patch, raising the power limit once Secure Boot was off and carrying
+that shader patch into the image generator, and finally getting the
+right buffers into the VRAM window rather than merely enough of them.
 
 ## The ceiling worth knowing
 
@@ -201,7 +202,9 @@ same 22 W, and back under the pre-tuning baseline of about 23 s/step.
 
 Measured again through the controller's own API on a later day — five
 runs at 22 W, no instrumentation attached — the same workload came in
-at 92–102 s, which agrees with the bench figures.
+at 92–102 s, which agrees with the bench figures. It did not stop
+there: where the memory goes turned out to matter as much as how fast
+the arithmetic is, and that is the next section but one.
 
 ## What the clock is doing now
 
@@ -247,6 +250,125 @@ here are trustworthy for the opposite reason: reading sysfs files costs
 nothing measurable, so those were sampled the same way without
 disturbing the result.
 
+## Where the memory actually goes
+
+The patch above made the arithmetic fast and left a second problem
+standing: the 4 B diffusion model still ran with its hottest buffer in
+GTT, on a machine whose VRAM was empty when the job started.
+
+`sd-cli` reports what it wants. The weights are 2,346 MiB. The buffer
+it reads and writes on every step is 395.8 MiB for text-to-image, and
+668.0 MiB when a reference picture is passed with `-r`. The VRAM
+window is 2,048 MiB. Nothing fits all at once, which is expected — but
+*which* part ends up outside it is not a detail. The weights are
+streamed through once per step; the compute buffer is read and written
+over and over inside each step, which is what "hot" means here. Put the
+streamed thing in fast memory and the re-read one in slow memory and
+the ratio works against you every time.
+
+**Allocation order decided it, not size.** Weights are staged first and
+take what they can get, so they filled all 2,048 MiB before the compute
+buffer was asked for at all. The buffer then had nowhere to go but GTT,
+where `MUL_MAT q4_0` fell back to around 972 GFLOPS/s — most of the
+tile patch's gain handed straight back.
+
+The interposer could not help, because it had been excluded from
+`sd-cli` on purpose: its threshold for sending a block to GTT was
+380 MB, chosen for LLM weight blocks, and the 395.8 MiB compute buffer
+is just over it. The one allocation that most needed to stay in VRAM
+was the one the rule was most certain to evict.
+
+### Reserving the space before it is asked for
+
+Two changes, and the second is the one that matters.
+
+**Smaller staging chunks.** Weights were staged in 1 GiB blocks, which
+is the wrong granularity for a 2 GiB window: each block that does not
+quite fit leaves roughly 270 MB stranded behind it. Capping the chunk
+at 128 MB when the interposer is loaded packs about 95–96 % of the
+window instead.
+
+**Headroom, declared in advance.** `sd-cli` measures the GPU workspace
+it will need before it stages any weights, and that number was simply
+being thrown away. It is now handed to the interposer —
+`x395_drv_set_weight_headroom(workspace + 64 MB)` — which stops filling
+VRAM with weights that much short of the end. The reservation sizes
+itself to the job: 459–519 MB for text-to-image, 732 MB for a `-r`
+portrait, 595 MB for the 9 B, 64 MB for the VAE pass. Weight
+allocations are tagged Tier-2, workspace allocations Tier-1, so the
+allocator can tell the two apart rather than guessing from size.
+
+The interposer also stopped pretending one profile fits both
+workloads. `llama*` processes keep the v4.1 behaviour exactly,
+environment variables and all; `sd-*` gets its own thresholds and
+ignores the LLM ones the controller's unit exports, which is why the
+diffusion binary could be brought back under the interposer instead of
+being carved out of it.
+
+### Convolution, where the generic path won
+
+`--conv-direct on` sounds like the faster choice and is the slower
+one here: 7.3 s against 5.9 s for the VAE decode. Direct convolution
+avoids building the im2col matrix, but what it avoids is exactly the
+`MUL_MAT` the tile patch had just made fast — so the generic path,
+im2col followed by a 128×128 tiled multiply, now beats the specialised
+one. The controller's default changed to `off`. Output is identical
+either way.
+
+### Results
+
+| Build and settings | Wall | encode | sample | VAE |
+|---|---|---|---|---|
+| Stock, before any of this | 166.19 s | ~6 s | 153.07 s | ~7 s |
+| Tile patch, `--conv-direct on` | 95.33 s | 3.45 s | 83.35 s | 7.30 s |
+| Tile patch, `--conv-direct off` | 92.38 s | 3.00 s | 82.35 s | 5.94 s |
+| **…plus VRAM packing and headroom** | **69.83 s** | 3.22 s | **59.57 s** | 5.92 s |
+
+512×768 at 4 steps, FLUX.2 Klein 4B `Q4_0`, a clean VRAM window, 22 W.
+**2.38× against stock, and bit-exact at every step** — MAE 0.0000,
+PSNR 99.99 dB. Sampling works out to about 14.9 s per iteration against
+stock's 38.3.
+
+Passing a reference image with `-r` makes the compute buffer 668 MB
+instead of 396 MB, so there is more to find room for and the headroom
+reservation grows to 732 MB to match. Sampling there runs at 31.2 s
+per iteration against 42.5 without the reservation — 36 % — for a
+139.95 s run, and again bit-exact.
+
+### The last 1,333 MiB
+
+One more thing was sitting in that window, and it was the controller's
+own doing: the router keeps a chat model resident for its whole idle
+timeout, and an idle 2 B model holds 1,333 MiB of the 2,048. Unloading
+it before a job and waiting for the memory to come back is worth
+81/83/85 s against 68/71/73 s, measured three runs each way. The
+controller now does this by default, which is the one piece of this
+chapter that is in this repository rather than in a patch to something
+else.
+
+### Tried and not kept
+
+Recorded because the negative results cost as much to get as the
+positive ones, and because each of them is a plausible idea:
+
+- **2D L2 tile swizzling** in `mul_mm.comp` (`SW=8/2`) — within ±1 %,
+  which on this machine means no effect at all. Reverted.
+- **Other warptiles for `Q4_0`** — 64×64 with `WMITER=2/4` came in 7–9 %
+  behind the 32×128 the patch settles on.
+- **`RADV_PERFTEST=transfer_queue`** — slightly slower, 19.43 → 20.26
+  s/it.
+- **Step-skipping caches.** `easycache` skipped none of the four steps.
+  `spectrum` with `warmup=2,window=2,stop=0.95` does save about a
+  quarter of sampling time, but at MAE 9.23 / PSNR 23.96 dB / SSIM
+  0.8833 it is a draft mode, not a free one; `taylorseer` (SSIM 0.7666)
+  and simply dropping to 3 steps (0.7991) are softer still. Kept
+  available, not made the default: 4 lossless steps is what a detailed
+  portrait needs.
+- **Further driver-level knobs** — Linux 7.0 with Mesa 26.0.3 already
+  uses 2 MB GPU pages (`vm_fragment_size=9`), a 2048 M BAR, the COMPUTE
+  DPM profile and a locked 1,200 MHz MCLK. Picasso exposes no voltage
+  curve through `pp_od_clk_voltage`, so there is no undervolt to find.
+
 ## What is left
 
 **Power, but not much of it.** Four limits are now within a few per
@@ -267,7 +389,17 @@ token: a mixture-of-experts model with 1–3 B active parameters, or
 
 **Model residency.** Keeping a 4 B and a 9 B loaded at once uses
 9–10 GB and splits the 2 GB carve-out between them. For peak speed on
-the 9 B, let idle models unload.
+the 9 B, let idle models unload — the controller now does this for
+image jobs on its own, but two chat models competing is still worth
+avoiding by hand.
+
+**Which buffer, not how much.** The gain in the last section came from
+deciding what the 2 GB window holds rather than from making anything
+faster, and that question is not finished. The reservation is sized
+from a number `sd-cli` already measures; nothing equivalent exists on
+the llama.cpp side, where the interposer is still working from fixed
+size thresholds. Whether a 4 B or 9 B chat model would gain the same
+way has not been tested.
 
 ## Reverting
 
@@ -282,4 +414,6 @@ Each layer is independent:
 - zram — disable the service, `swapoff /dev/zram0`
 - Desktop — `set-default graphical.target`, enable `lightdm`
 - Power and fan — disable the power/fan service, which restores `level auto`
+- VRAM packing — restore the v4.1 interposer from its backup, restart the service
+- Freeing the GPU before an image — untick it in Settings, or `sd_unload_llm: false`
 - Diffusion patch — restore the backed-up `config.json`, restart the service

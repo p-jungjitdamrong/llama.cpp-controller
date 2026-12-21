@@ -179,8 +179,9 @@ excluded the hardware. Prompt processing on a 4B model came out 2.6× faster
 and generation on a 9B roughly doubled, and 12 of the machine's 13.5 GB ended
 up within the GPU's reach. A later round raised the APU's power limit and
 carried the same tile patch into `stable-diffusion.cpp`, which links its own
-`ggml` and so had been missed entirely — image generation came out 1.77×
-faster at equal power, bit-exact against the stock build.
+`ggml` and so had been missed entirely; a last one found that allocation
+order, not capacity, was keeping the hottest buffer out of VRAM. Image
+generation ended up 2.38× faster and bit-exact against the stock build.
 
 ## Install
 
