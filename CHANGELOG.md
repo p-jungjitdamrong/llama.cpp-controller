@@ -9,6 +9,8 @@ an existing `config.json` is called out under **Changed**.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-21
+
 ### Added
 - An **Images** tab that generates pictures with
   [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). Pick a
@@ -206,7 +208,8 @@ an existing `config.json` is called out under **Changed**.
   and GPU metrics from `/proc` and `/sys`, streamed logs, GGUF discovery with
   header parsing, and a streaming test chat.
 
-[Unreleased]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.3.0...v0.4.0
