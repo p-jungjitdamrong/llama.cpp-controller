@@ -70,18 +70,32 @@ and the shader clock left free to idle at 200 MHz.
 **Kernel command line.**
 
     iommu=pt
-    ttm.pages_limit=2621440 ttm.page_pool_size=2621440
+    ttm.pages_limit=3145728 ttm.page_pool_size=3145728
     amdgpu.ppfeaturemask=0xfff73fff
     amdgpu.lockup_timeout=10000,60000
 
 `iommu=pt` is passthrough, which is what nearly doubled 9 B generation.
-The TTM limits raise GTT from 6.5 to 10 GB, leaving 3 GB for the OS.
-The feature mask clears only bit 15, `PP_GFXOFF_MASK`, which is what
-stops the fence timer warnings; the rest of the default mask is kept.
+The TTM limits raise GTT from 6.5 to 12 GB, which with the 2 GB
+carve-out puts 14 GB in reach of the GPU. The feature mask clears only
+bit 15, `PP_GFXOFF_MASK`, which is what stops the fence timer warnings;
+the rest of the default mask is kept.
 
-Running headless (`multi-user.target`, `lightdm` disabled) returned
-about 1.5–2 GB of RAM and most of the idle VRAM — 83–150 MB down to
-25 MB.
+**Reclaiming the rest of the RAM.** Running headless
+(`multi-user.target`, `lightdm` disabled) returned about 1.5–2 GB and
+most of the idle VRAM — 83–150 MB down to 25 MB. Dropping the kdump
+`crashkernel` reservation returned another 512 MB, raising `MemTotal`
+from 13.03 to 13.53 GB. Idle use is about 0.5 GB, so roughly 12.6 GB
+is free.
+
+**A net under it.** Granting the GPU 12 GB of a 13.5 GB machine leaves
+only about 1.5 GB of OS headroom, which is thin enough that an
+overcommit would otherwise take the box down rather than one model.
+Two things catch that: 2 GB of zstd-compressed `zram` swap with
+`vm.swappiness=10`, so it is a backstop and not a path the kernel takes
+willingly, and `MemoryHigh=90%` / `MemoryMax=94%` on the controller's
+own cgroup, so the pressure lands on the process that caused it. The
+limits were 78 % / 85 % before, which had become the binding constraint
+once the rest of the memory was freed.
 
 **A 42-line patch to `ggml-vulkan`.** Enables the 128×128 large tile
 for the four quantisation types above, and switches the GCN APU
@@ -137,4 +151,6 @@ Each layer is independent:
 - Interposer — remove the systemd drop-in, `daemon-reload`, restart
 - Power profile — disable the boost service, set `power_dpm_force_performance_level` back to `auto`
 - Kernel parameters — run the revert script, reboot
+- kdump reserve — move the backed-up `kdump-tools.cfg` back, set `USE_KDUMP=1`, `update-grub`
+- zram — disable the service, `swapoff /dev/zram0`
 - Desktop — `set-default graphical.target`, enable `lightdm`

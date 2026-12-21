@@ -57,8 +57,10 @@ an existing `config.json` is called out under **Changed**.
 - [docs/tuning-vega-apu.md](docs/tuning-vega-apu.md) — what it took to get a
   15W Vega 10 APU running local models near its memory-bandwidth limit: a fixed
   BIOS frame buffer that made every larger model thrash, an IOMMU mode that cost
-  half the generation speed, and a `ggml-vulkan` tile heuristic that excluded
-  the hardware. Each change is listed with how to undo it.
+  half the generation speed, a `ggml-vulkan` tile heuristic that excluded the
+  hardware, and how 12 of the machine's 13.5 GB were put within the GPU's reach
+  without leaving the OS too little to survive on. Each change is listed with
+  how to undo it.
 
 ### Changed
 

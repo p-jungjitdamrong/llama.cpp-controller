@@ -176,7 +176,8 @@ writes up what was wrong on one such machine and what fixed it — a fixed
 BIOS frame buffer that made every larger model thrash, an IOMMU mode that
 cost half the generation speed, and a `ggml-vulkan` tile heuristic that
 excluded the hardware. Prompt processing on a 4B model came out 2.6× faster
-and generation on a 9B roughly doubled.
+and generation on a 9B roughly doubled, and 12 of the machine's 13.5 GB ended
+up within the GPU's reach.
 
 ## Install
 
