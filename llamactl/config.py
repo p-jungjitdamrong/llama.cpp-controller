@@ -80,6 +80,16 @@ class Config:
     # requests from the machine itself skip the check — turn this off when the
     # controller sits behind a reverse proxy, where every request looks local
     auth_allow_localhost: bool = True
+    # image generation through stable-diffusion.cpp. Empty means the Images tab
+    # stays switched off, since the binary is a separate download from llama.cpp.
+    sd_cli_bin: str = ""
+    sd_model_dir: str = "~/sd-models"
+    image_output_dir: str = "~/generated-images"
+    # diffusion model path -> saved ImageParams, so each model keeps its own
+    # steps/size/sampler the way chat models keep their launch params
+    image_presets: dict[str, dict] = field(default_factory=dict)
+    # the components picked last, restored into the UI on reload
+    image_last: dict = field(default_factory=dict)
 
     def public_dict(self) -> dict:
         """Config as the dashboard may see it — never the token itself."""

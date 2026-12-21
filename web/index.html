@@ -142,6 +142,7 @@
       <button class="tab active" data-tab="logs">Logs</button>
       <button class="tab" data-tab="chat">Test chat</button>
       <button class="tab" data-tab="hub">Download</button>
+      <button class="tab" data-tab="images">Images</button>
       <button class="tab" data-tab="manage">Manage</button>
       <button class="tab" data-tab="settings">Settings</button>
       <button class="tab" data-tab="details">Details</button>
@@ -180,6 +181,92 @@
       <div id="hub-downloads"></div>
       <div id="hub-results" class="hub-results">
         <p class="empty">Search for a model to see its GGUF files and sizes.</p>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-images">
+      <p class="empty" id="img-disabled" hidden></p>
+
+      <div id="img-body" hidden>
+        <div class="img-layout">
+          <form id="img-form" class="img-form">
+            <div class="params img-row">
+              <label class="full">Diffusion model
+                <select id="img-diffusion" class="input"></select></label>
+              <label>Text encoder
+                <select id="img-llm" class="input"></select></label>
+              <label>VAE
+                <select id="img-vae" class="input"></select></label>
+            </div>
+
+            <label class="img-prompt-label">Prompt
+              <textarea id="img-prompt" class="input" rows="3"
+                        placeholder="a lovely cat"></textarea></label>
+
+            <div class="img-refs">
+              <div class="img-refs-head">
+                <strong>Reference images</strong>
+                <label class="btn small ghost">
+                  Add image
+                  <input id="img-ref-input" type="file" accept="image/*" multiple hidden>
+                </label>
+              </div>
+              <p class="dim tiny">Edit a picture instead of starting from noise: the model
+                keeps what it sees and applies the prompt to it. Needs an edit-capable
+                checkpoint — the Klein ones are. Each reference costs memory and time.</p>
+              <div id="img-ref-list" class="img-ref-list"></div>
+            </div>
+
+            <div class="params img-row">
+              <label>Steps <input id="img-steps" class="input" type="number" min="1" max="60" value="3"></label>
+              <label>Width <input id="img-width" class="input" type="number" min="128" max="2048" step="64" value="512"></label>
+              <label>Height <input id="img-height" class="input" type="number" min="128" max="2048" step="64" value="512"></label>
+              <label>CFG scale <input id="img-cfg" class="input" type="number" min="0" max="20" step="0.1" value="1.0"></label>
+              <label>Seed <input id="img-seed" class="input" type="number" value="42"></label>
+              <label>Sampler
+                <select id="img-sampler" class="input">
+                  <option>euler</option><option>euler_a</option><option>heun</option>
+                  <option>dpm2</option><option>dpm++2s_a</option><option>dpm++2m</option>
+                </select></label>
+              <label>Scheduler
+                <select id="img-scheduler" class="input">
+                  <option>flux2</option><option>flux</option><option>discrete</option>
+                  <option>karras</option><option>exponential</option><option>beta</option>
+                </select></label>
+              <label class="check"><input id="img-offload" type="checkbox" checked> offload to CPU</label>
+              <label class="check"><input id="img-tiling" type="checkbox"> VAE tiling</label>
+              <label class="full">Extra arguments
+                <input id="img-extra" class="input" type="text"
+                       placeholder="passed to sd-cli as written"></label>
+            </div>
+
+            <div class="img-actions">
+              <button class="btn primary" id="img-generate" type="submit">Generate</button>
+              <button class="btn danger" id="img-cancel" type="button" hidden>Stop</button>
+              <span class="dim tiny" id="img-note"></span>
+            </div>
+          </form>
+
+          <div class="img-side">
+            <div id="img-progress" class="img-progress" hidden>
+              <div class="bar"><div class="bar-fill" id="img-bar"></div></div>
+              <p class="dim tiny" id="img-progress-text"></p>
+            </div>
+            <div id="img-preview" class="img-preview">
+              <p class="empty">Generated images show up here.</p>
+            </div>
+            <details class="img-cmd">
+              <summary class="dim tiny">Command</summary>
+              <pre id="img-command" class="cmd"></pre>
+            </details>
+          </div>
+        </div>
+
+        <div class="img-gallery-head">
+          <strong>Recent</strong>
+          <button id="img-refresh" class="btn small ghost" type="button">Refresh</button>
+        </div>
+        <div id="img-gallery" class="img-gallery"></div>
       </div>
     </div>
 
@@ -285,6 +372,21 @@
           <label>Model directories <span class="hint">one per line</span>
             <textarea id="s-dirs" class="input" rows="5"></textarea></label>
           <p class="dim tiny" id="s-download-note"></p>
+        </section>
+
+        <section class="sbox">
+          <h4>Image generation</h4>
+          <p class="dim tiny">Images come from
+             <a href="https://github.com/leejet/stable-diffusion.cpp" target="_blank"
+                rel="noopener">stable-diffusion.cpp</a>, a separate binary from llama.cpp.
+             Leave the path empty to hide the Images tab.</p>
+          <label>sd-cli binary
+            <input id="s-sd-bin" class="input" type="text" placeholder="~/sd/sd-cli"></label>
+          <label>Component directory
+            <span class="hint">holds diffusion_models/, text_encoders/, vae/, loras/</span>
+            <input id="s-sd-dir" class="input" type="text" placeholder="~/sd-models"></label>
+          <label>Save images to
+            <input id="s-img-out" class="input" type="text" placeholder="~/generated-images"></label>
         </section>
 
         <section class="sbox">

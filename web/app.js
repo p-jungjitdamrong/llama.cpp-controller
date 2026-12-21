@@ -852,6 +852,9 @@ async function loadSettings() {
 
   $("#s-bin").value = config.llama_server_bin;
   $("#s-dirs").value = (config.model_dirs || []).join("\n");
+  $("#s-sd-bin").value = config.sd_cli_bin || "";
+  $("#s-sd-dir").value = config.sd_model_dir || "";
+  $("#s-img-out").value = config.image_output_dir || "";
   $("#s-download-note").textContent = `Downloads are saved to the first directory that is not a cache: ${state.info?.download_dir || "—"}`;
 
   const d = config.defaults || {};
@@ -872,6 +875,9 @@ async function saveSettings() {
       body: JSON.stringify({
         llama_server_bin: $("#s-bin").value.trim(),
         model_dirs: $("#s-dirs").value.split("\n").map((s) => s.trim()).filter(Boolean),
+        sd_cli_bin: $("#s-sd-bin").value.trim(),
+        sd_model_dir: $("#s-sd-dir").value.trim(),
+        image_output_dir: $("#s-img-out").value.trim(),
         history_size: +$("#s-history").value,
         log_buffer_lines: +$("#s-logbuf").value,
         defaults: {
@@ -940,6 +946,20 @@ const FIELD_HELP = {
   "p-models-dir": "The folder the router serves. It also picks up models already in the Hugging Face cache.",
   "p-models-max": "How many models stay loaded at the same time. Past this limit the least recently used one is unloaded to make room.",
   "p-autoload": "Load a model the first time a request asks for it. With this off, a request for an unloaded model is refused until you press Load.",
+
+  "img-diffusion": "The transformer that does the denoising — the image model itself. Its size sets almost all of the time per step.",
+  "img-llm": "Reads your prompt and turns it into what the diffusion model follows. It has to be the encoder the model was trained against: FLUX.2 Klein 4B wants Qwen3 4B, FLUX.2 dev wants Mistral Small 3.2. A mismatched pair still loads, but the picture stops following the words.",
+  "img-vae": "Turns the finished latent into pixels. The small decoder is lighter and is plenty at 512px.",
+  "img-steps": "How many denoising passes. Time is nearly linear in this, so it is the strongest speed control here. Distilled checkpoints like Klein are built for 2–4 and gain little above that; below 2 the picture goes soft.",
+  "img-cfg": "How hard the model is pushed toward the prompt. Distilled models are trained for 1.0, which is also twice as fast — above 1.0 every step is computed twice, once with the prompt and once without. Raise it only for a model that asks for it.",
+  "img-width": "Image width in pixels. Cost grows with the pixel count, and faster than that once attention gets long: 768² takes about twice 512².",
+  "img-height": "Image height in pixels. Same cost rule as the width.",
+  "img-seed": "Fixes the starting noise. The same seed with the same settings gives the same picture, so change it to get a different one and keep it to tune everything else.",
+  "img-sampler": "The solver that walks the image out of the noise. euler is the safe default and what the Klein examples use.",
+  "img-scheduler": "How the noise level is spaced across the steps. Match it to the model family — flux2 for FLUX.2 — rather than picking by taste.",
+  "img-offload": "Keep the weights in RAM and stream each part to the GPU as it is needed. On a shared-memory GPU this is usually faster overall, not slower: it leaves room for the decoder at the end instead of making it fight the weights for the same memory.",
+  "img-tiling": "Decode the picture in tiles so the last step needs far less memory. Slower when you do not need it; the way to rescue a large image that dies at the end.",
+  "img-extra": "Any other sd-cli flag, passed through as typed. Example: --attn-type flash",
 };
 
 function applyFieldHelp(show) {
@@ -1156,6 +1176,8 @@ function connect() {
       renderDownloads(data.downloads || []);
     } else if (type === "bench") {
       benchEvent(data);
+    } else if (type === "image") {
+      renderImageJob(data);
     } else if (type === "log") {
       appendLog(data);
     } else if (type === "hello") {
@@ -1526,8 +1548,210 @@ $$(".tab").forEach((tab) => {
     // process list is cheap and goes stale quickly — refresh when it is opened
     if (tab.dataset.tab === "manage") loadExternal();
     if (tab.dataset.tab === "settings") loadSettings();
+    if (tab.dataset.tab === "images") loadImages();
   };
 });
+
+/* ------------------------------------------------------------------ images */
+
+const imgState = { refs: [], config: null, job: null };
+
+function imgOption(entry, selected) {
+  const mb = entry.size > 0 ? ` (${(entry.size / 1e9).toFixed(2)} GB)` : "";
+  return `<option value="${escapeHtml(entry.path)}"${entry.path === selected ? " selected" : ""}>${escapeHtml(entry.name)}${mb}</option>`;
+}
+
+function fillComponents(config) {
+  const components = config.components || {};
+  const last = config.last || {};
+  const slots = [
+    ["#img-diffusion", "diffusion_models", last.diffusion_model],
+    ["#img-llm", "text_encoders", last.llm],
+    ["#img-vae", "vae", last.vae],
+  ];
+  for (const [sel, key, chosen] of slots) {
+    const entries = components[key] || [];
+    const blank = key === "diffusion_models" ? "" : `<option value="">— none —</option>`;
+    $(sel).innerHTML = blank + entries.map((e) => imgOption(e, chosen)).join("");
+    if (!entries.length) $(sel).innerHTML = `<option value="">nothing in ${key}/</option>`;
+  }
+}
+
+function applyImageParams(p) {
+  if (!p) return;
+  $("#img-prompt").value = p.prompt ?? "";
+  $("#img-steps").value = p.steps ?? 3;
+  $("#img-width").value = p.width ?? 512;
+  $("#img-height").value = p.height ?? 512;
+  $("#img-cfg").value = p.cfg_scale ?? 1.0;
+  $("#img-seed").value = p.seed ?? 42;
+  $("#img-sampler").value = p.sampling_method || "euler";
+  $("#img-scheduler").value = p.scheduler || "flux2";
+  $("#img-offload").checked = p.offload_to_cpu !== false;
+  $("#img-tiling").checked = !!p.vae_tiling;
+  $("#img-extra").value = p.extra_args || "";
+}
+
+async function loadImages() {
+  const config = await api("/api/images/config");
+  imgState.config = config;
+  $("#img-disabled").hidden = config.enabled;
+  $("#img-body").hidden = !config.enabled;
+  if (!config.enabled) {
+    $("#img-disabled").innerHTML =
+      `Image generation is off: ${escapeHtml(config.reason)}.<br>` +
+      `Point Settings → Image generation at a <code>sd-cli</code> from ` +
+      `stable-diffusion.cpp to switch this tab on.`;
+    return;
+  }
+  fillComponents(config);
+  applyImageParams(config.last && Object.keys(config.last).length ? config.last : config.defaults);
+  $("#img-note").textContent = `saving to ${config.output_dir}`;
+  renderRefs();
+  await refreshImageJobs();
+}
+
+// A diffusion model remembers its own settings, the way chat models do
+$("#img-diffusion").onchange = () => {
+  const preset = (imgState.config?.presets || {})[$("#img-diffusion").value];
+  if (preset) applyImageParams(preset);
+};
+
+function renderRefs() {
+  const list = $("#img-ref-list");
+  if (!imgState.refs.length) {
+    list.innerHTML = `<p class="dim tiny">None — the image starts from noise.</p>`;
+    return;
+  }
+  list.innerHTML = imgState.refs.map((ref, i) => `
+    <span class="ref-chip">
+      <img src="${escapeHtml(ref.preview)}" alt="">
+      <span>${escapeHtml(ref.name)}</span>
+      <button type="button" class="ref-x" data-ref="${i}" title="Remove">×</button>
+    </span>`).join("");
+  $$(".ref-x").forEach((btn) => {
+    btn.onclick = () => { imgState.refs.splice(+btn.dataset.ref, 1); renderRefs(); };
+  });
+}
+
+$("#img-ref-input").onchange = async (event) => {
+  const files = [...(event.target.files || [])];
+  event.target.value = "";
+  for (const file of files) {
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("could not read the file"));
+        reader.readAsDataURL(file);
+      });
+      const saved = await api("/api/images/upload", {
+        method: "POST",
+        body: JSON.stringify({ name: file.name, data }),
+      });
+      imgState.refs.push({ path: saved.path, name: file.name, preview: data });
+      renderRefs();
+    } catch (err) {
+      alert(`${file.name}: ${err.message}`);
+    }
+  }
+};
+
+function imageParamsFromForm() {
+  return {
+    diffusion_model: $("#img-diffusion").value,
+    llm: $("#img-llm").value,
+    vae: $("#img-vae").value,
+    prompt: $("#img-prompt").value,
+    ref_images: imgState.refs.map((r) => r.path),
+    width: +$("#img-width").value,
+    height: +$("#img-height").value,
+    steps: +$("#img-steps").value,
+    cfg_scale: +$("#img-cfg").value,
+    seed: +$("#img-seed").value,
+    sampling_method: $("#img-sampler").value,
+    scheduler: $("#img-scheduler").value,
+    offload_to_cpu: $("#img-offload").checked,
+    vae_tiling: $("#img-tiling").checked,
+    extra_args: $("#img-extra").value,
+  };
+}
+
+function renderImageJob(job) {
+  imgState.job = job;
+  const running = job && (job.status === "running" || job.status === "queued");
+  $("#img-progress").hidden = !job;
+  $("#img-generate").disabled = !!running;
+  $("#img-cancel").hidden = !running;
+  if (!job) return;
+
+  $("#img-bar").style.width = `${job.percent}%`;
+  $("#img-command").textContent = job.command || "";
+
+  const bits = [];
+  if (running) {
+    bits.push(`step ${job.step}/${job.total_steps}`);
+    if (job.secs_per_step) bits.push(`${job.secs_per_step}s/step`);
+    if (job.eta) bits.push(`about ${job.eta}s left`);
+  } else {
+    bits.push(job.status);
+    if (job.elapsed) bits.push(`${job.elapsed}s`);
+    const s = job.stages || {};
+    const parts = [];
+    if (s.encode_prompt) parts.push(`prompt ${s.encode_prompt}s`);
+    if (s.sample) parts.push(`sampling ${s.sample}s`);
+    if (s.vae_decode) parts.push(`decode ${s.vae_decode}s`);
+    if (parts.length) bits.push(parts.join(" · "));
+  }
+  if (job.error) bits.push(job.error);
+  $("#img-progress-text").textContent = bits.join(" — ");
+
+  if (job.status === "done" && job.output) {
+    $("#img-preview").innerHTML =
+      `<a href="/api/images/file/${encodeURIComponent(job.output)}" target="_blank" rel="noopener">
+         <img src="/api/images/file/${encodeURIComponent(job.output)}?t=${Date.now()}" alt="">
+       </a>`;
+    refreshImageJobs();
+  }
+}
+
+async function refreshImageJobs() {
+  const data = await api("/api/images/jobs");
+  const latest = (data.jobs || [])[0];
+  if (latest) renderImageJob(latest);
+  const gallery = data.gallery || [];
+  $("#img-gallery").innerHTML = gallery.length
+    ? gallery.map((g) => `
+        <figure class="shot">
+          <a href="/api/images/file/${encodeURIComponent(g.name)}" target="_blank" rel="noopener">
+            <img loading="lazy" src="/api/images/file/${encodeURIComponent(g.name)}" alt="">
+          </a>
+          <figcaption class="tiny dim">${escapeHtml(g.name)}</figcaption>
+        </figure>`).join("")
+    : `<p class="empty">No images yet.</p>`;
+}
+
+$("#img-form").onsubmit = async (event) => {
+  event.preventDefault();
+  $("#img-generate").disabled = true;
+  try {
+    const job = await api("/api/images/generate", {
+      method: "POST",
+      body: JSON.stringify({ params: imageParamsFromForm() }),
+    });
+    renderImageJob(job);
+  } catch (err) {
+    $("#img-generate").disabled = false;
+    alert(err.message);
+  }
+};
+
+$("#img-cancel").onclick = async () => {
+  try { await api("/api/images/cancel", { method: "POST", body: "{}" }); }
+  catch (err) { alert(err.message); }
+};
+
+$("#img-refresh").onclick = () => refreshImageJobs();
 window.addEventListener("resize", () => {
   const colors = { cpu: "#58a6ff", mem: "#3fb950", proc: "#d29922" };
   $$("canvas.spark").forEach((canvas) => {

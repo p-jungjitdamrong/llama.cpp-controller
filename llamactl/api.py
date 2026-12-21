@@ -6,24 +6,27 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import os
 import secrets
 import shutil
 import signal
+import time
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __author__, __url__, __version__, hub
 from .config import Config, LaunchParams
 from .hub import Downloader
+from .imagegen import ImageGenerator, ImageParams, discover as discover_components
 from .metrics import Monitor
 from .models import ModelIndex
 from .supervisor import ServerInstance, SupervisorPool, find_external_servers
@@ -51,6 +54,7 @@ def create_app(cfg: Config) -> FastAPI:
             clients.discard(ws)
 
     tuner = Tuner(cfg, pool, lambda event: broadcast("bench", event))
+    images = ImageGenerator(cfg, lambda event: broadcast("image", event))
 
     def instance_or_404(instance_id: Any) -> ServerInstance:
         try:
@@ -184,6 +188,22 @@ def create_app(cfg: Config) -> FastAPI:
                     setattr(cfg, key, max(10, int(patch[key])))
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{key} must be a number") from None
+        if "sd_cli_bin" in patch:
+            raw = str(patch["sd_cli_bin"]).strip()
+            # empty switches the Images tab off, which is a valid thing to want
+            if raw and not Path(raw).expanduser().is_file():
+                raise HTTPException(400, f"no sd-cli at {Path(raw).expanduser()}")
+            cfg.sd_cli_bin = raw
+        if "sd_model_dir" in patch:
+            raw = str(patch["sd_model_dir"]).strip()
+            if raw and not Path(raw).expanduser().is_dir():
+                raise HTTPException(400, f"not a directory: {raw}")
+            cfg.sd_model_dir = raw
+        if "image_output_dir" in patch:
+            raw = str(patch["image_output_dir"]).strip()
+            if not raw:
+                raise HTTPException(400, "an output directory is required")
+            cfg.image_output_dir = raw
         if "defaults" in patch:
             cfg.defaults = LaunchParams.from_dict(patch["defaults"])
         cfg.save()
@@ -606,14 +626,118 @@ def create_app(cfg: Config) -> FastAPI:
         return StreamingResponse(iter([response.content]), status_code=response.status_code,
                                  media_type=response.headers.get("content-type", "text/plain"))
 
+    # ---------------------------------------------------------------- images
+
+    @app.get("/api/images/config")
+    async def images_config() -> dict[str, Any]:
+        ok, why = images.ready()
+        return {
+            "enabled": ok,
+            "reason": why,
+            "sd_cli_bin": cfg.sd_cli_bin,
+            "sd_model_dir": cfg.sd_model_dir,
+            "output_dir": str(images.output_dir()),
+            "components": discover_components(cfg.sd_model_dir),
+            "last": cfg.image_last,
+            "presets": cfg.image_presets,
+            "defaults": asdict(ImageParams()),
+        }
+
+    @app.get("/api/images/jobs")
+    async def images_jobs() -> dict[str, Any]:
+        return {"jobs": images.public(), "gallery": images.gallery()}
+
+    @app.post("/api/images/generate")
+    async def images_generate(payload: dict = Body(...)) -> dict[str, Any]:
+        params = ImageParams.from_dict(payload.get("params") or {})
+        try:
+            job = await images.start(params)
+        except MemoryError as exc:
+            raise HTTPException(507, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(400, f"missing file: {exc}") from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # remember the components so the panel comes back the way it was left
+        cfg.image_last = asdict(params)
+        if params.diffusion_model:
+            cfg.image_presets[params.diffusion_model] = asdict(params)
+        cfg.save()
+        return job.public()
+
+    @app.post("/api/images/cancel")
+    async def images_cancel(payload: dict = Body(default={})) -> dict[str, Any]:
+        job_id = payload.get("id")
+        if job_id is None:
+            current = images.current()
+            job_id = current.id if current else None
+        if job_id is None or not images.cancel(int(job_id)):
+            raise HTTPException(404, "no running generation")
+        return {"cancelled": int(job_id)}
+
+    @app.get("/api/images/file/{name}")
+    async def images_file(name: str) -> FileResponse:
+        try:
+            return FileResponse(images.resolve_output(name))
+        except FileNotFoundError:
+            raise HTTPException(404, f"no image named {name}") from None
+
+    @app.post("/api/images/upload")
+    async def images_upload(payload: dict = Body(...)) -> dict[str, Any]:
+        """Store a reference image sent as a data URL and hand back its path."""
+        data_url = str(payload.get("data") or "")
+        name = Path(str(payload.get("name") or "ref")).name
+        if "," not in data_url:
+            raise HTTPException(400, "expected a data: URL")
+        header, encoded = data_url.split(",", 1)
+        if not header.startswith("data:image/"):
+            raise HTTPException(400, "only images can be used as a reference")
+        try:
+            blob = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            raise HTTPException(400, "reference image is not valid base64") from None
+        if len(blob) > 24 << 20:
+            raise HTTPException(413, "reference image is larger than 24 MB")
+        suffix = Path(name).suffix.lower()
+        if suffix not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+            suffix = ".png"
+        ref_dir = images.ref_dir()
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        dest = ref_dir / f"ref-{int(time.time() * 1000)}{suffix}"
+        dest.write_bytes(blob)
+        return {"path": str(dest), "name": dest.name, "size": len(blob)}
+
+    @app.post("/api/images/delete")
+    async def images_delete(payload: dict = Body(...)) -> dict[str, Any]:
+        try:
+            path = images.resolve_output(str(payload.get("name") or ""))
+        except FileNotFoundError:
+            raise HTTPException(404, "no such image") from None
+        path.unlink()
+        return {"deleted": path.name}
+
     # ------------------------------------------------------------------- web
 
     if WEB_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
+        def asset_version(name: str) -> str:
+            """A cache key that changes whenever the file does."""
+            try:
+                return str(int((WEB_DIR / name).stat().st_mtime))
+            except OSError:
+                return __version__
+
         @app.get("/")
-        async def root() -> FileResponse:
-            return FileResponse(WEB_DIR / "index.html")
+        async def root() -> HTMLResponse:
+            # The dashboard is served without a build step, so the browser is
+            # free to keep yesterday's app.js after an upgrade — and it does.
+            # Stamping the asset URLs with their mtime makes every deploy load
+            # the code that was actually deployed.
+            html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+            for name in ("app.js", "style.css"):
+                html = html.replace(f"/static/{name}", f"/static/{name}?v={asset_version(name)}")
+            return HTMLResponse(html)
 
     @app.exception_handler(Exception)
     async def unhandled(_: Request, exc: Exception) -> JSONResponse:

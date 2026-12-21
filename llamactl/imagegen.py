@@ -1,0 +1,410 @@
+"""Image generation through stable-diffusion.cpp's `sd-cli`.
+
+The controller drives `sd-cli` the same way it drives `llama-server`: one child
+process, its output parsed as it runs, its progress pushed to the panel. Only
+one job runs at a time on purpose — a diffusion step already saturates the GPU,
+and two at once on a shared-memory iGPU is slower than either alone.
+
+Components live in the layout stable-diffusion.cpp's own docs use, so a
+directory prepared by following them is picked up without configuration:
+
+    sd-models/
+      diffusion_models/  the transformer      (--diffusion-model)
+      text_encoders/     the prompt encoder   (--llm)
+      vae/               the decoder          (--vae)
+      loras/             optional adapters    (--lora)
+"""
+
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Panuwat Jungjitdamrong
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import shlex
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+# what each component directory is called, and which flag carries it
+COMPONENTS = {
+    "diffusion_models": "--diffusion-model",
+    "text_encoders": "--llm",
+    "vae": "--vae",
+    "loras": "--lora",
+    "checkpoints": "-m",
+}
+WEIGHT_SUFFIXES = (".gguf", ".safetensors", ".ckpt", ".pt", ".sft")
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
+# "  |=====>        | 1/4 -  13.84s/it - ETA 00:41"
+_PROGRESS = re.compile(r"\|\s*(\d+)\s*/\s*(\d+)\s*-\s*([0-9.]+)(s/it|it/s)")
+_STAGE = re.compile(r"(encode_prompt|sample|vae_decode|DGL execution) completed in ([0-9.]+) s")
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+
+_next_id = 0
+
+
+def _new_id() -> int:
+    global _next_id
+    _next_id += 1
+    return _next_id
+
+
+def available_mb() -> int:
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return 1 << 30  # unknown: do not block the user on a number we cannot read
+
+
+def discover(model_dir: str) -> dict[str, list[dict[str, Any]]]:
+    """The component files found under `model_dir`, grouped by their directory."""
+    root = Path(model_dir).expanduser()
+    found: dict[str, list[dict[str, Any]]] = {name: [] for name in COMPONENTS}
+    if not root.is_dir():
+        return found
+    for name in COMPONENTS:
+        directory = root / name
+        if not directory.is_dir():
+            continue
+        entries = []
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.suffix.lower() not in WEIGHT_SUFFIXES:
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            entries.append({"name": path.name, "path": str(path), "size": size})
+        found[name] = entries
+    return found
+
+
+@dataclass
+class ImageParams:
+    """Everything the panel can set for one generation."""
+
+    diffusion_model: str = ""
+    llm: str = ""
+    vae: str = ""
+    loras: list[str] = field(default_factory=list)
+    prompt: str = "a lovely cat"
+    negative_prompt: str = ""
+    # reference images for an edit — FLUX.2 Klein takes one or more with -r
+    ref_images: list[str] = field(default_factory=list)
+    width: int = 512
+    height: int = 512
+    steps: int = 3
+    cfg_scale: float = 1.0
+    seed: int = 42
+    sampling_method: str = "euler"
+    scheduler: str = "flux2"
+    offload_to_cpu: bool = True
+    flash_attn: str = "auto"  # auto | flash | off
+    vae_tiling: bool = False
+    threads: int = 0
+    extra_args: str = ""
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ImageParams":
+        known = {f for f in cls.__dataclass_fields__}
+        clean = {k: v for k, v in (data or {}).items() if k in known}
+        for key in ("loras", "ref_images"):
+            if key in clean and not isinstance(clean[key], list):
+                clean[key] = [clean[key]] if clean[key] else []
+        return cls(**clean)
+
+
+class ImageJob:
+    """One `sd-cli` run."""
+
+    def __init__(self, params: ImageParams, output: Path) -> None:
+        self.id = _new_id()
+        self.params = params
+        self.output = output
+        self.status = "queued"  # queued | running | done | error | cancelled
+        self.error = ""
+        self.step = 0
+        self.total_steps = max(1, params.steps)
+        self.secs_per_step = 0.0
+        self.stages: dict[str, float] = {}
+        self.argv: list[str] = []
+        self.started = time.time()
+        self.finished: float | None = None
+        self.log: list[str] = []
+        self.proc: asyncio.subprocess.Process | None = None
+        self.task: asyncio.Task | None = None
+
+    @property
+    def eta(self) -> float:
+        """Seconds of sampling still to go, 0 once the steps are done."""
+        remaining = self.total_steps - self.step
+        return max(0.0, remaining * self.secs_per_step)
+
+    def public(self) -> dict[str, Any]:
+        percent = round(100 * self.step / self.total_steps, 1) if self.total_steps else 0.0
+        elapsed = (self.finished or time.time()) - self.started
+        return {
+            "id": self.id,
+            "status": self.status,
+            "error": self.error,
+            "step": self.step,
+            "total_steps": self.total_steps,
+            "percent": percent,
+            "secs_per_step": round(self.secs_per_step, 2),
+            "eta": round(self.eta),
+            "elapsed": round(elapsed, 1),
+            "stages": {k: round(v, 2) for k, v in self.stages.items()},
+            "output": self.output.name if self.status == "done" else "",
+            "prompt": self.params.prompt,
+            "size": f"{self.params.width}x{self.params.height}",
+            "steps": self.params.steps,
+            "seed": self.params.seed,
+            "refs": len(self.params.ref_images),
+            "command": " ".join(shlex.quote(a) for a in self.argv),
+            "log": self.log[-40:],
+        }
+
+
+class ImageGenerator:
+    """Runs one `sd-cli` job at a time and keeps the recent ones for the panel."""
+
+    def __init__(self, cfg: Any, on_event: Callable[[dict], None] | None = None) -> None:
+        self.cfg = cfg
+        self.jobs: dict[int, ImageJob] = {}
+        self.on_event = on_event
+        self._lock = asyncio.Lock()
+
+    # ------------------------------------------------------------- inspection
+
+    def binary(self) -> Path:
+        return Path(self.cfg.sd_cli_bin).expanduser()
+
+    def ready(self) -> tuple[bool, str]:
+        binary = self.binary()
+        if not self.cfg.sd_cli_bin.strip():
+            return False, "no sd-cli configured — set it in Settings"
+        if not binary.is_file():
+            return False, f"no sd-cli at {binary}"
+        if not os.access(binary, os.X_OK):
+            return False, f"{binary} is not executable"
+        return True, ""
+
+    def output_dir(self) -> Path:
+        return Path(self.cfg.image_output_dir).expanduser()
+
+    def ref_dir(self) -> Path:
+        return self.output_dir() / "refs"
+
+    def gallery(self, limit: int = 60) -> list[dict[str, Any]]:
+        directory = self.output_dir()
+        if not directory.is_dir():
+            return []
+        images = []
+        for path in directory.iterdir():
+            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            images.append({"name": path.name, "size": stat.st_size, "mtime": stat.st_mtime})
+        images.sort(key=lambda i: -i["mtime"])
+        return images[:limit]
+
+    def resolve_output(self, name: str) -> Path:
+        """A gallery file by name, refusing anything that escapes the directory."""
+        directory = self.output_dir().resolve()
+        candidate = (directory / name).resolve()
+        if candidate.parent != directory or not candidate.is_file():
+            raise FileNotFoundError(name)
+        return candidate
+
+    def public(self) -> list[dict[str, Any]]:
+        return [job.public() for job in sorted(self.jobs.values(), key=lambda j: -j.id)][:10]
+
+    def current(self) -> ImageJob | None:
+        for job in sorted(self.jobs.values(), key=lambda j: -j.id):
+            if job.status in ("queued", "running"):
+                return job
+        return None
+
+    # ---------------------------------------------------------------- running
+
+    def build_argv(self, params: ImageParams) -> list[str]:
+        argv = [str(self.binary())]
+        if params.diffusion_model:
+            argv += ["--diffusion-model", params.diffusion_model]
+        if params.llm:
+            argv += ["--llm", params.llm]
+        if params.vae:
+            argv += ["--vae", params.vae]
+        for lora in params.loras:
+            argv += ["--lora", lora]
+        for ref in params.ref_images:
+            argv += ["-r", ref]
+        argv += [
+            "-p", params.prompt,
+            "-W", str(params.width),
+            "-H", str(params.height),
+            "--steps", str(params.steps),
+            "--cfg-scale", str(params.cfg_scale),
+            "-s", str(params.seed),
+            "--sampling-method", params.sampling_method,
+        ]
+        if params.negative_prompt.strip():
+            argv += ["-n", params.negative_prompt]
+        if params.scheduler:
+            argv += ["--scheduler", params.scheduler]
+        if params.offload_to_cpu:
+            argv.append("--offload-to-cpu")
+        if params.vae_tiling:
+            argv.append("--vae-tiling")
+        if params.flash_attn and params.flash_attn != "auto":
+            argv += ["--attn-type", "flash" if params.flash_attn == "on" else "off"]
+        if params.threads:
+            argv += ["-t", str(params.threads)]
+        if params.extra_args.strip():
+            argv += shlex.split(params.extra_args)
+        return argv
+
+    async def start(self, params: ImageParams) -> ImageJob:
+        ok, why = self.ready()
+        if not ok:
+            raise RuntimeError(why)
+        if not params.diffusion_model and not params.extra_args:
+            raise ValueError("a diffusion model is required")
+        if self.current() is not None:
+            raise RuntimeError("a generation is already running")
+
+        for path in [params.diffusion_model, params.llm, params.vae,
+                     *params.loras, *params.ref_images]:
+            if path and not Path(path).expanduser().is_file():
+                raise FileNotFoundError(path)
+
+        # Weights are read into RAM before they reach the GPU, so a run started
+        # with little left will take the machine down rather than fail politely.
+        needed = sum(Path(p).expanduser().stat().st_size for p in
+                     (params.diffusion_model, params.llm, params.vae) if p) // (1 << 20)
+        if available_mb() < needed + 1024:
+            raise MemoryError(
+                f"needs about {needed + 1024} MB with headroom, "
+                f"{available_mb()} MB available — stop a model first")
+
+        directory = self.output_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        output = directory / f"img-{stamp}-{params.seed}.png"
+
+        job = ImageJob(params, output)
+        self.jobs[job.id] = job
+        job.task = asyncio.create_task(self._run(job))
+        return job
+
+    def cancel(self, job_id: int) -> bool:
+        job = self.jobs.get(job_id)
+        if job is None or job.status not in ("queued", "running"):
+            return False
+        if job.proc is not None and job.proc.returncode is None:
+            job.proc.terminate()
+        elif job.task is not None:
+            job.task.cancel()
+        return True
+
+    def _emit(self, job: ImageJob) -> None:
+        if self.on_event is not None:
+            self.on_event(job.public())
+
+    async def _run(self, job: ImageJob) -> None:
+        async with self._lock:
+            argv = self.build_argv(job.params) + ["-o", str(job.output), "-v"]
+            job.argv = argv
+            job.status = "running"
+            job.started = time.time()
+            self._emit(job)
+            try:
+                job.proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    cwd=str(self.binary().parent),
+                )
+                await self._consume(job)
+                code = await job.proc.wait()
+                if job.status == "cancelled":
+                    pass
+                elif code != 0:
+                    job.status = "error"
+                    job.error = self._last_error(job) or f"sd-cli exited with code {code}"
+                elif not job.output.is_file():
+                    job.status = "error"
+                    job.error = "sd-cli finished but wrote no image"
+                else:
+                    job.status = "done"
+            except asyncio.CancelledError:
+                job.status = "cancelled"
+                raise
+            except (OSError, ValueError) as exc:
+                job.status = "error"
+                job.error = f"{type(exc).__name__}: {exc}"
+            finally:
+                job.finished = time.time()
+                self._emit(job)
+
+    @staticmethod
+    def _last_error(job: ImageJob) -> str:
+        for line in reversed(job.log):
+            if "[E]" in line or "error" in line.lower():
+                return line.strip()[:400]
+        return ""
+
+    async def _consume(self, job: ImageJob) -> None:
+        """Read sd-cli's output, which uses \\r to redraw the progress bar."""
+        assert job.proc is not None and job.proc.stdout is not None
+        buffer = ""
+        last_step_at = time.time()
+        while True:
+            chunk = await job.proc.stdout.read(4096)
+            if not chunk:
+                break
+            buffer += chunk.decode("utf-8", "replace")
+            parts = re.split(r"[\r\n]", buffer)
+            buffer = parts.pop()
+            for line in parts:
+                line = line.rstrip()
+                if not line:
+                    continue
+                self._absorb(job, line, last_step_at)
+                if _PROGRESS.search(line):
+                    last_step_at = time.time()
+        if buffer.strip():
+            self._absorb(job, buffer.strip(), last_step_at)
+
+    def _absorb(self, job: ImageJob, line: str, last_step_at: float) -> None:
+        progress = _PROGRESS.search(line)
+        if progress:
+            job.step = int(progress.group(1))
+            job.total_steps = max(job.step, int(progress.group(2)))
+            value = float(progress.group(3))
+            job.secs_per_step = value if progress.group(4) == "s/it" else (1 / value if value else 0)
+            self._emit(job)
+            return
+
+        stage = _STAGE.search(line)
+        if stage:
+            job.stages[stage.group(1)] = float(stage.group(2))
+            self._emit(job)
+
+        # the verbose log is long; keep what a person would want to read
+        if any(tag in line for tag in ("[E]", "[W]", "[I]")):
+            job.log.append(line[:300])
+            if len(job.log) > 400:
+                del job.log[:200]
