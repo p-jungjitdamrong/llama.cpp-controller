@@ -54,6 +54,11 @@ an existing `config.json` is called out under **Changed**.
   the config in memory and writes the whole file back on the next save.
 - A delete button beside each component dropdown, not only in the LoRA list,
   and a **Stop download** button for a fetch that is already running.
+- [docs/tuning-vega-apu.md](docs/tuning-vega-apu.md) — what it took to get a
+  15W Vega 10 APU running local models near its memory-bandwidth limit: a fixed
+  BIOS frame buffer that made every larger model thrash, an IOMMU mode that cost
+  half the generation speed, and a `ggml-vulkan` tile heuristic that excluded
+  the hardware. Each change is listed with how to undo it.
 
 ### Changed
 

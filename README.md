@@ -170,6 +170,14 @@ Several GPUs, and several vendors at once, each get their own card. CPU and
 memory come from `/proc` on Linux; elsewhere the controller falls back to
 `psutil` when it is installed.
 
+If you run this on an AMD APU, where the GPU has no memory of its own and
+borrows the system's, [docs/tuning-vega-apu.md](docs/tuning-vega-apu.md)
+writes up what was wrong on one such machine and what fixed it — a fixed
+BIOS frame buffer that made every larger model thrash, an IOMMU mode that
+cost half the generation speed, and a `ggml-vulkan` tile heuristic that
+excluded the hardware. Prompt processing on a 4B model came out 2.6× faster
+and generation on a 9B roughly doubled.
+
 ## Install
 
 On the machine that hosts llama.cpp:
