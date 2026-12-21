@@ -9,6 +9,20 @@ an existing `config.json` is called out under **Changed**.
 
 ## [Unreleased]
 
+## [0.4.2] — 2026-12-21
+
+### Fixed
+- Routers start again on llama.cpp b13368 (v1.2.0) and later. That build folded
+  `--mmap`, `--no-mmap` and `--mlock` into a single `--load-mode MODE`, and a
+  router rejects its whole preset over one key it does not know, so every router
+  died at startup with `option 'mmap' not recognized in preset '*'` — no model
+  loaded, and the panel only showed the instance in error.
+- The memory flags are now chosen per binary rather than assumed: the controller
+  reads `--help` once per llama-server path and writes `load-mode` or the older
+  `mmap`/`mlock` pair to match. Pointing `llama_server_bin` back at an older
+  build keeps working, which is the point — the panel is meant to drive whatever
+  llama.cpp a machine happens to have.
+
 ## [0.4.1] — 2026-07-27
 
 ### Added
@@ -152,7 +166,8 @@ an existing `config.json` is called out under **Changed**.
   and GPU metrics from `/proc` and `/sys`, streamed logs, GGUF discovery with
   header parsing, and a streaming test chat.
 
-[Unreleased]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/p-jungjitdamrong/llama.cpp-controller/compare/v0.2.0...v0.3.0
