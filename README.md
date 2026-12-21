@@ -177,7 +177,10 @@ BIOS frame buffer that made every larger model thrash, an IOMMU mode that
 cost half the generation speed, and a `ggml-vulkan` tile heuristic that
 excluded the hardware. Prompt processing on a 4B model came out 2.6× faster
 and generation on a 9B roughly doubled, and 12 of the machine's 13.5 GB ended
-up within the GPU's reach.
+up within the GPU's reach. A later round raised the APU's power limit and
+carried the same tile patch into `stable-diffusion.cpp`, which links its own
+`ggml` and so had been missed entirely — image generation came out 1.77×
+faster at equal power, bit-exact against the stock build.
 
 ## Install
 

@@ -1,12 +1,17 @@
-# Tuning llama.cpp for a Vega 10 APU
+# Tuning a Vega 10 APU for local inference
 
 Notes from making a 15 W laptop APU — Ryzen 7 PRO 3700U with Radeon
 Vega 10 (`gfx902`, GCN 5, 10 CU), 16 GB DDR4-2400 dual channel — run
 local models at something close to what its memory bus allows.
 
 Measured on Ubuntu 26.04, Linux 7.0, Mesa 26.0.3 (RADV), llama.cpp
-`b13368`. Numbers are from that one machine; the reasoning generalises
-to any GCN-era APU, the specific constants do not.
+`b13368` and `stable-diffusion.cpp` `master-1278`. Numbers are from
+that one machine; the reasoning generalises to any GCN-era APU, the
+specific constants do not.
+
+It covers three rounds: a driver and kernel pass, a Vulkan shader
+patch, and — after turning Secure Boot off — raising the power limit
+and carrying the same shader patch into the image generator.
 
 ## The ceiling worth knowing
 
@@ -121,22 +126,144 @@ over that line a model sits, which is the clearest evidence the
 diagnosis was right.
 
 After tuning, the dense models run at roughly 85–98 % of what the
-DDR4-2400 bus can deliver. That is the end of the road for this
-approach: what remains is physics, not configuration.
+DDR4-2400 bus can deliver. That looked like the end of the road, and
+for token generation on the larger models it was — but two things were
+still being left on the table, and both are below.
 
 `test-backend-ops` passes 565/565 on both backends, identical to
 stock, and the fence-timer warnings are gone from `dmesg`.
 
+## Raising the power limit
+
+Everything above was done with Secure Boot on, which is why the first
+write-up ended at "the clock is the wall and we cannot move it".
+Turning Secure Boot off in the BIOS drops the kernel's integrity
+lockdown, and `RyzenAdj` can then write the SMU registers directly.
+
+The limits that matter on a 3700U are STAPM — a long-window thermal
+budget the embedded controller enforces — and the two PPT windows.
+Stock here is 17 W STAPM, not the 15 W in the chip's specification;
+that figure is a TDP class rather than a limit anything reads. The
+service sets 22 W STAPM, 28 W fast, 24 W slow, and a 93 °C Tctl limit
+on a part whose TjMax is 105 °C.
+
+**The embedded controller fights back.** Lenovo's EC rewrites those
+registers on its own schedule, so setting them once does not hold. The
+service re-applies them every 16 seconds, which is cheap and is the
+only thing that makes the change stick.
+
+More power is only useful with more air. The same service drives
+`/proc/acpi/ibm/fan` on a curve with hysteresis — full speed at 70 °C
+holding until it falls below 62 °C, level 7 at 62 °C or whenever the
+GPU is more than 70 % busy, holding until 56 °C, and back to `auto`
+when idle. The hysteresis is the point: without it the fan hunts
+audibly at the threshold, and the service restores `auto` on stop so a
+crash does not leave the machine screaming.
+
+## The image generator had the same bug
+
+`stable-diffusion.cpp` links its own copy of `ggml`, so none of the
+Vulkan work above reached it — the two binaries were built weeks apart
+and the patch only ever touched one of them. Image generation was
+roughly 2–3× slower than it had been before any of this started, which
+is the kind of result that looks like a regression from the tuning and
+is in fact a layer the tuning never got to.
+
+`GGML_VK_PERF_LOGGER=1` named the culprit in one run: `MUL_MAT q4_0`
+was **86.9 %** of total runtime, moving at 272–343 GFLOPS/s. That is
+the same upstream line as before — `mul_mat_l` forced off for
+non-coopmat devices — reached by a different binary. The same patch,
+applied to the matching release tag and extended to the quantisation
+types diffusion models actually use, took peak `MUL_MAT` throughput to
+1,083–1,481 GFLOPS/s.
+
+**The output is bit-exact.** MAE 0.0000 and PSNR 99.99 dB against the
+stock build, which is the only evidence that matters for a shader
+change: a tile-size patch that altered a single pixel would be a bug,
+not an optimisation.
+
+One thing had to be undone. The allocator interposer is now filtered to
+`llama*` processes only. `sd-cli` run with `--offload-to-cpu` wants its
+455 MB compute workspace in real VRAM, and the interposer was pushing
+it to GTT — excluding the diffusion binary is worth 13.6 % on its own.
+
+| Build and power | Wall clock |
+|---|---|
+| Stock build, 17 W (the regressed state) | 175–285 s |
+| Stock build, 22 W | 166 s |
+| Patched build, 22 W, with interposer | 111 s |
+| Patched build, 22 W, interposer excluded | 108 s |
+| Patched build, 25 W | **94 s** |
+
+512×768 at 4 steps, FLUX.2 Klein 4B `Q4_0`, `--flash-attn on
+--conv-direct on`, fixed seed. 1.77× against the stock build at the
+same 22 W, and back under the pre-tuning baseline of about 23 s/step.
+
+Measured again through the controller's own API on a later day — five
+runs at 22 W, no instrumentation attached — the same workload came in
+at 92–102 s, which agrees with the bench figures.
+
+## What the clock is doing now
+
+With 22 W granted and the fan at full speed, the shader clock still
+never reaches its 1400 MHz ceiling. Sampled every two seconds across a
+full image generation, reading only sysfs:
+
+    sclk      avg 945 MHz, max 1183 MHz        (ceiling 1400)
+    GPU busy  95 %
+    edge      90–97 °C
+    core      max 89 °C                       (limit 93)
+    STAPM     avg 21.1 W, max 21.9 W          (limit 22)
+    PPT fast  avg 24.6 W, max 28.1 W          (limit 28)
+    EDC VDD   avg 45–51 A, max 59.8–60.0 A    (limit 60)
+
+There is no single lever left. STAPM averages 96 % of its limit, core
+temperature peaks at 96 % of its, PPT fast touches its ceiling, and EDC
+reaches 60 A on peaks while averaging well below it. The part is
+against the edge of its envelope on four axes at once, which is a
+different situation from the one before Secure Boot came off — then,
+one policy number was holding everything back.
+
+That matters for what to try next. Raising EDC alone would only widen
+the peaks; the averages say STAPM and temperature would take over
+immediately. And EDC is not a policy number in the way STAPM is — it
+describes what the voltage regulator is built to deliver, so moving it
+is a claim about the hardware. Small steps, with a stability check at
+each one, or not at all.
+
+### A measurement that measured itself
+
+The power figures above come from runs with a sampler attached, and the
+sampler is not free. Polling `ryzenadj -i` every two seconds made the
+same generation take 129 s and 137 s; with nothing attached it took
+92–102 s. **The instrument cost about 30 %.**
+
+That was isolated rather than assumed — a clean run started from an
+already-hot 77 °C machine, so heat soak could not be the explanation.
+It is worth stating because it probably accounts for part of the
+188–285 s spread in an earlier round of A/B tests that could not be
+made to isolate anything, and because the clock and temperature figures
+here are trustworthy for the opposite reason: reading sysfs files costs
+nothing measurable, so those were sampled the same way without
+disturbing the result.
+
 ## What is left
 
-**Sustained power.** Under continuous GPU load for more than about
-three minutes the embedded controller's STAPM limit pulls the shader
-clock toward 350 MHz even at 75 °C. Raising it needs `RyzenAdj`
-writing to the SMU, which Secure Boot's integrity lockdown prevents.
+**Power, but not much of it.** Four limits are now within a few per
+cent of binding at once, so there is no obvious single number left to
+raise — see above. Anything further would mean lifting STAPM, EDC and
+the thermal limit together, on a chassis whose fan is already at full
+speed, and the clock would still be short of its 1400 MHz ceiling.
 
-**The bandwidth wall.** Dense models are now at the bus limit. Going
-faster means reading fewer bytes per token: a mixture-of-experts model
-with 1–3 B active parameters, or 1.58-bit / IQ2 quantisation.
+**The bandwidth wall.** Dense models are now at the bus limit, and the
+extra watts prove it from the other direction: the 2 B model gained
+9–13 % from the power unlock, the 9 B gained nothing at all. Measured
+through the API, the 9 B moves 5.19 tok/s × 6.39 GB = 33.2 GB/s, which
+is 86 % of DDR4-2400's theoretical peak, while the 2 B manages only
+28.7 GB/s. The small model had headroom for a faster clock to claim;
+the large one did not. Going faster means reading fewer bytes per
+token: a mixture-of-experts model with 1–3 B active parameters, or
+1.58-bit / IQ2 quantisation.
 
 **Model residency.** Keeping a 4 B and a 9 B loaded at once uses
 9–10 GB and splits the 2 GB carve-out between them. For peak speed on
@@ -154,3 +281,5 @@ Each layer is independent:
 - kdump reserve — move the backed-up `kdump-tools.cfg` back, set `USE_KDUMP=1`, `update-grub`
 - zram — disable the service, `swapoff /dev/zram0`
 - Desktop — `set-default graphical.target`, enable `lightdm`
+- Power and fan — disable the power/fan service, which restores `level auto`
+- Diffusion patch — restore the backed-up `config.json`, restart the service

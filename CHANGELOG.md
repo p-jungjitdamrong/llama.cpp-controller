@@ -60,7 +60,13 @@ an existing `config.json` is called out under **Changed**.
   half the generation speed, a `ggml-vulkan` tile heuristic that excluded the
   hardware, and how 12 of the machine's 13.5 GB were put within the GPU's reach
   without leaving the OS too little to survive on. Each change is listed with
-  how to undo it.
+  how to undo it. A second round, added after Secure Boot was turned off,
+  covers raising the APU power limit against an embedded controller that
+  rewrites it, and finding that `stable-diffusion.cpp` links its own `ggml`
+  and had never received the tile patch — one call accounted for 86.9% of
+  image generation, and fixing it was worth 1.77× at equal power, bit-exact.
+  It also records what the measurement cost: polling the power registers
+  every two seconds made the workload 30% slower than leaving it alone.
 
 ### Changed
 
