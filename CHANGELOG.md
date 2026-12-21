@@ -10,6 +10,15 @@ an existing `config.json` is called out under **Changed**.
 ## [Unreleased]
 
 ### Added
+- **Free the GPU before each image** (`sd_unload_llm`, on by default, with a
+  switch in Settings). Resident chat models are unloaded before `sd-cli` starts
+  and the router loads them again on the next request. On a shared-memory APU
+  the BIOS carves a small fixed VRAM window out of system RAM, and an idle 2B
+  model was holding 1,333 MiB of 2,048 MiB, which pushed the diffusion compute
+  buffer into much slower GTT: measured on a Vega 10 at 512×768 in 4 steps,
+  81/83/85 s with the model resident against 68/71/73 s without it. The wait is
+  part of those numbers — the router's unload answers HTTP 200 before the child
+  process has exited, so the controller polls until the memory is actually back.
 - `GET /v1/models`, listing the names `model` accepts on the image endpoints.
   `sd-server` answered this with a single fixed entry because it holds one model
   at a time; the panel chooses per request, so it lists what is installed.
@@ -90,6 +99,18 @@ an existing `config.json` is called out under **Changed**.
 
 ### Fixed
 
+- A LoRA named both by the request and by hand in the prompt was applied at the
+  sum of the two weights. `sd-cli` keys adapters by resolved path and does
+  `lora_map[key] += weight`, so a preset carrying one at 1.0 plus a caller who
+  wrote `<lora:same:0.8>` got 1.8 — an over-cooked picture with nothing in the
+  log to explain it. Anything the prompt already names is now left out, as is a
+  repeat within the list, matched on the resolved path so `face`,
+  `face.safetensors` and the absolute path count as one adapter. A
+  `|high_noise|` tag stays separate, because `sd-cli` keeps those in their own
+  map. Fixed alongside it: a LoRA in a subdirectory, or given by absolute path
+  from outside the LoRA directory, was named in the prompt by bare stem, which
+  sent `sd-cli` looking in the wrong place — and it treats a LoRA it cannot find
+  as a log warning rather than a failed run.
 - The full-size image view used `--bg-card` and `--fg`, neither of which was
   ever declared, so it fell back to the browser's own colours.
 

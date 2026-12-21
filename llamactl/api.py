@@ -58,7 +58,16 @@ def create_app(cfg: Config) -> FastAPI:
             clients.discard(ws)
 
     tuner = Tuner(cfg, pool, lambda event: broadcast("bench", event))
-    images = ImageGenerator(cfg, lambda event: broadcast("image", event))
+    async def free_gpu_for_image() -> list[str]:
+        """Get resident chat models out of an image job's way, across every router."""
+        freed: list[str] = []
+        for instance in pool.ready():
+            if instance.is_router:
+                freed += await instance.unload_resident_models()
+        return freed
+
+    images = ImageGenerator(cfg, lambda event: broadcast("image", event),
+                            free_gpu=free_gpu_for_image)
 
     def instance_or_404(instance_id: Any) -> ServerInstance:
         try:

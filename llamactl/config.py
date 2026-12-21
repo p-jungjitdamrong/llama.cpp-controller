@@ -85,6 +85,13 @@ class Config:
     sd_cli_bin: str = ""
     sd_model_dir: str = "~/sd-models"
     image_output_dir: str = "~/generated-images"
+    # Unload the router's resident chat models before each image job. On a
+    # shared-memory APU the BIOS carves a small fixed VRAM window out of system
+    # RAM, and sd-cli's hot compute buffer — several hundred MB — drops to much
+    # slower GTT the moment it does not fit. An idle chat model sitting in that
+    # window until its timeout expires can cost an image more time than the
+    # reload it causes. The router loads it again on the next request.
+    sd_unload_llm: bool = True
     # diffusion model path -> saved ImageParams, so each model keeps its own
     # steps/size/sampler the way chat models keep their launch params
     image_presets: dict[str, dict] = field(default_factory=dict)

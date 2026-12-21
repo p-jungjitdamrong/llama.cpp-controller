@@ -346,10 +346,16 @@ class ImageJob:
 class ImageGenerator:
     """Runs one `sd-cli` job at a time and keeps the recent ones for the panel."""
 
-    def __init__(self, cfg: Any, on_event: Callable[[dict], None] | None = None) -> None:
+    def __init__(self, cfg: Any, on_event: Callable[[dict], None] | None = None,
+                 free_gpu: Callable[[], Any] | None = None) -> None:
         self.cfg = cfg
         self.jobs: dict[int, ImageJob] = {}
         self.on_event = on_event
+        # awaited just before sd-cli is spawned, to get resident chat models out
+        # of the way. Injected rather than reached for: this module knows about
+        # sd-cli and nothing about llama-server, and keeping it that way means an
+        # image job can be run in a test without a server pool behind it.
+        self.free_gpu = free_gpu
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------- inspection
@@ -534,6 +540,18 @@ class ImageGenerator:
 
     async def _run(self, job: ImageJob) -> None:
         async with self._lock:
+            if self.free_gpu is not None and getattr(self.cfg, "sd_unload_llm", False):
+                # inside the lock and before argv, so it happens once per job and
+                # cannot overlap the next one. A failure here is not the job's
+                # fault: the picture is still worth making on a crowded GPU.
+                try:
+                    freed = await self.free_gpu()
+                except Exception as exc:  # noqa: BLE001 - never fail a job over this
+                    job.log.append(f"[controller] could not free the GPU first: "
+                                   f"{type(exc).__name__}: {exc}")
+                else:
+                    if freed:
+                        job.log.append(f"[controller] unloaded first: {', '.join(freed)}")
             argv = self.build_argv(job.params) + ["-o", str(job.output), "-v"]
             job.argv = argv
             job.status = "running"

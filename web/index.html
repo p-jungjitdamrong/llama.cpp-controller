@@ -465,6 +465,10 @@
             <input id="s-sd-dir" class="input" type="text" placeholder="~/sd-models"></label>
           <label>Save images to
             <input id="s-img-out" class="input" type="text" placeholder="~/generated-images"></label>
+          <label class="check full"><input id="s-sd-unload" type="checkbox" checked>
+            free the GPU before each image
+            <span class="hint">unloads loaded chat models first; the router loads them
+              again on the next request</span></label>
         </section>
 
         <section class="sbox">

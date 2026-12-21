@@ -862,6 +862,7 @@ async function loadSettings() {
   $("#s-dirs").value = (config.model_dirs || []).join("\n");
   $("#s-sd-bin").value = config.sd_cli_bin || "";
   $("#s-sd-dir").value = config.sd_model_dir || "";
+  $("#s-sd-unload").checked = config.sd_unload_llm !== false;
   $("#s-img-out").value = config.image_output_dir || "";
   $("#s-download-note").textContent = `Downloads are saved to the first directory that is not a cache: ${state.info?.download_dir || "—"}`;
   // never put the token back in the field — only say whether one is held
@@ -890,6 +891,7 @@ async function saveSettings() {
         model_dirs: $("#s-dirs").value.split("\n").map((s) => s.trim()).filter(Boolean),
         sd_cli_bin: $("#s-sd-bin").value.trim(),
         sd_model_dir: $("#s-sd-dir").value.trim(),
+        sd_unload_llm: $("#s-sd-unload").checked,
         image_output_dir: $("#s-img-out").value.trim(),
         history_size: +$("#s-history").value,
         ...($("#s-hf-token").dataset.dirty ? { hf_token: $("#s-hf-token").value.trim() } : {}),

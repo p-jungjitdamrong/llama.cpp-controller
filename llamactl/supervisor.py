@@ -528,6 +528,42 @@ class ServerInstance:
             for item in data
         ]
 
+    async def unload_resident_models(self, timeout: float = 25.0) -> list[str]:
+        """Unload every model the router currently holds, and wait for it to let go.
+
+        The router's unload is asynchronous: for a running model it signals its
+        managing thread and answers HTTP 200 straight away, so a caller that
+        returns on the response has a promise rather than free memory. The
+        processes have to exit before the driver releases what they mapped, so
+        this polls until the router reports them gone. On timeout it returns
+        what it asked for anyway — the caller's work is worth doing at reduced
+        speed, and saying nothing happened would be worse than being late.
+        """
+        if not self.is_router:
+            return []
+        await self.refresh_router_models()
+        resident = [m["id"] for m in self.router_models
+                    if m.get("status") not in ("unloaded", "unknown", "", None)]
+        if not resident:
+            return []
+        for model_id in resident:
+            with contextlib.suppress(httpx.HTTPError):
+                await self._client.post(f"{self.base_url}/models/unload",
+                                        json={"model": model_id}, timeout=30.0)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.4)
+            await self.refresh_router_models()
+            still = [m["id"] for m in self.router_models
+                     if m["id"] in resident
+                     and m.get("status") not in ("unloaded", "unknown", "", None)]
+            if not still:
+                self.add_log(f"unloaded for an image job: {', '.join(resident)}", "controller")
+                return resident
+        self.add_log(f"asked to unload {', '.join(resident)} but the router still "
+                     f"reports some resident after {timeout:g}s — carrying on", "controller")
+        return resident
+
     async def router_action(self, action: str, model_id: str) -> dict[str, Any]:
         """Ask the router to load or unload one of its models."""
         if not self.is_router:
