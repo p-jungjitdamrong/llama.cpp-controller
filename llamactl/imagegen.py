@@ -21,6 +21,7 @@ directory prepared by following them is picked up without configuration:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import shlex
@@ -276,13 +277,16 @@ class ImageGenerator:
             argv += shlex.split(params.extra_args)
         return argv
 
-    async def start(self, params: ImageParams) -> ImageJob:
+    async def start(self, params: ImageParams, queue: bool = False) -> ImageJob:
+        """Begin a generation. With `queue`, wait for the one in flight instead
+        of refusing — the panel wants the refusal, an API caller wants the turn.
+        """
         ok, why = self.ready()
         if not ok:
             raise RuntimeError(why)
         if not params.diffusion_model and not params.extra_args:
             raise ValueError("a diffusion model is required")
-        if self.current() is not None:
+        if not queue and self.current() is not None:
             raise RuntimeError("a generation is already running")
 
         for path in [params.diffusion_model, params.llm, params.vae,
@@ -307,6 +311,14 @@ class ImageGenerator:
         job = ImageJob(params, output)
         self.jobs[job.id] = job
         job.task = asyncio.create_task(self._run(job))
+        return job
+
+    async def run_to_completion(self, params: ImageParams) -> ImageJob:
+        """Start a job and wait for it — what a plain HTTP caller expects."""
+        job = await self.start(params, queue=True)
+        if job.task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await job.task
         return job
 
     def cancel(self, job_id: int) -> bool:

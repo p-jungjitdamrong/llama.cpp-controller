@@ -8,8 +8,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import email.parser
+import email.policy
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -715,6 +718,156 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(404, "no such image") from None
         path.unlink()
         return {"deleted": path.name}
+
+    # ------------------------------------- OpenAI-compatible image endpoints
+
+    def parse_multipart(body: bytes, content_type: str) -> dict[str, Any]:
+        """Fields and files out of a multipart/form-data body, using the stdlib.
+
+        FastAPI's own `File()`/`Form()` need python-multipart. The panel ships
+        with four dependencies and one endpoint is not worth a fifth, so the
+        body is handed to the email parser, which has understood MIME multipart
+        since long before HTTP borrowed it.
+        """
+        raw = (f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n").encode() + body
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        fields: dict[str, Any] = {"_files": {}}
+        if not message.is_multipart():
+            return fields
+        for part in message.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if not name:
+                continue
+            payload = part.get_payload(decode=True) or b""
+            if part.get_filename():
+                fields["_files"][name] = (part.get_filename(), payload)
+            else:
+                fields[name] = payload.decode("utf-8", "replace")
+        return fields
+
+    def resolve_diffusion_model(wanted: str) -> str:
+        """Map an OpenAI `model` name onto one of the installed checkpoints.
+
+        Callers send whatever their config says — often a name from another
+        service entirely — so a miss falls back to the last model used rather
+        than failing a request that is otherwise fine.
+        """
+        installed = discover_components(cfg.sd_model_dir).get("diffusion_models", [])
+        wanted = (wanted or "").strip()
+        for entry in installed:
+            if wanted in (entry["path"], entry["name"], Path(entry["name"]).stem):
+                return entry["path"]
+        last = (cfg.image_last or {}).get("diffusion_model")
+        if last and Path(last).is_file():
+            return last
+        if installed:
+            return installed[0]["path"]
+        raise HTTPException(400, f"no diffusion model installed under {cfg.sd_model_dir}")
+
+    def image_params_for_request(data: dict[str, Any]) -> ImageParams:
+        base = dict(cfg.image_last or {})
+        base.update({k: v for k, v in data.items() if v is not None})
+        params = ImageParams.from_dict(base)
+        params.diffusion_model = resolve_diffusion_model(str(data.get("model") or ""))
+        size = str(data.get("size") or "").strip().lower()
+        if size and size != "auto":
+            # reject anything unparseable rather than quietly keeping the
+            # default — a caller that asked for a size wants that size
+            match = re.fullmatch(r"(\d{2,5})\s*[x×]\s*(\d{2,5})", size)
+            if not match:
+                raise HTTPException(400, f"size should look like 512x512, not {size!r}")
+            params.width, params.height = int(match.group(1)), int(match.group(2))
+        return params
+
+    async def render_images(params: ImageParams, count: int, as_url: bool,
+                            request: Request) -> dict[str, Any]:
+        results = []
+        for index in range(count):
+            shot = ImageParams.from_dict(asdict(params))
+            shot.seed = params.seed + index  # n>1 must not return the same picture n times
+            try:
+                job = await images.run_to_completion(shot)
+            except MemoryError as exc:
+                raise HTTPException(507, str(exc)) from exc
+            except FileNotFoundError as exc:
+                raise HTTPException(400, f"missing file: {exc}") from exc
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+            if job.status != "done":
+                raise HTTPException(500, job.error or f"generation {job.status}")
+            if as_url:
+                results.append({"url": str(request.base_url).rstrip("/")
+                                + f"/api/images/file/{job.output.name}"})
+            else:
+                results.append({"b64_json": base64.b64encode(job.output.read_bytes()).decode()})
+        return {"created": int(time.time()), "data": results}
+
+    def image_count(raw: Any) -> int:
+        try:
+            count = int(raw or 1)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "n must be a number") from None
+        if not 1 <= count <= 4:
+            # each one is a full diffusion run on this machine, not a cloud batch
+            raise HTTPException(400, "n must be between 1 and 4")
+        return count
+
+    @app.post("/v1/images/generations")
+    async def openai_images_generations(request: Request) -> dict[str, Any]:
+        data = await request.json()
+        if not str(data.get("prompt") or "").strip():
+            raise HTTPException(400, "a prompt is required")
+        params = image_params_for_request(data)
+        params.prompt = str(data["prompt"])
+        params.ref_images = []
+        return await render_images(params, image_count(data.get("n")),
+                                   str(data.get("response_format") or "b64_json") == "url",
+                                   request)
+
+    @app.post("/v1/images/edits")
+    async def openai_images_edits(request: Request) -> dict[str, Any]:
+        """OpenAI sends this as multipart; JSON with a data URL is accepted too."""
+        content_type = request.headers.get("content-type", "")
+        refs: list[bytes] = []
+        if content_type.startswith("multipart/form-data"):
+            form = parse_multipart(await request.body(), content_type)
+            data = {k: v for k, v in form.items() if k != "_files"}
+            for key, (_, blob) in form["_files"].items():
+                if key.startswith("image"):
+                    refs.append(blob)
+        else:
+            data = await request.json()
+            raw_images = data.get("image")
+            for item in (raw_images if isinstance(raw_images, list) else [raw_images]):
+                if not item:
+                    continue
+                encoded = str(item).split(",", 1)[-1]
+                try:
+                    refs.append(base64.b64decode(encoded, validate=True))
+                except (ValueError, TypeError):
+                    raise HTTPException(400, "image is not valid base64") from None
+
+        if not refs:
+            raise HTTPException(400, "an image to edit is required")
+        if not str(data.get("prompt") or "").strip():
+            raise HTTPException(400, "a prompt is required")
+
+        ref_dir = images.ref_dir()
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for index, blob in enumerate(refs):
+            if len(blob) > 24 << 20:
+                raise HTTPException(413, "an image is larger than 24 MB")
+            dest = ref_dir / f"api-{int(time.time() * 1000)}-{index}.png"
+            dest.write_bytes(blob)
+            paths.append(str(dest))
+
+        params = image_params_for_request(data)
+        params.prompt = str(data["prompt"])
+        params.ref_images = paths
+        return await render_images(params, image_count(data.get("n")),
+                                   str(data.get("response_format") or "b64_json") == "url",
+                                   request)
 
     # ------------------------------------------------------------------- web
 

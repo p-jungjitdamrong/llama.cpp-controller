@@ -9,6 +9,29 @@ an existing `config.json` is called out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+- An **Images** tab that generates pictures with
+  [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). Pick a
+  diffusion model, text encoder and VAE from what is installed, set the
+  parameters, and watch the steps tick by with a running estimate. Each
+  diffusion model remembers its own settings, the way chat models remember their
+  launch flags. The tab stays hidden until Settings points at an `sd-cli`, since
+  it is a separate binary from llama.cpp.
+- Reference images: drop one or more in and the model edits the picture instead
+  of starting from noise. Needs an edit-capable checkpoint — the FLUX.2 Klein
+  ones are.
+- OpenAI-compatible `POST /v1/images/generations` and `POST /v1/images/edits`,
+  so anything that already talks to an image API can point at the panel instead.
+  `/v1/images/edits` takes OpenAI's multipart form or JSON with a base64 image.
+- A generation is refused with `507` when the weights would not fit in the RAM
+  that is left, instead of taking the machine into swap. On a 13 GB box a 4B
+  diffusion model and its text encoder do not share well with a loaded LLM.
+
+### Fixed
+- The browser no longer serves yesterday's dashboard after an upgrade. The panel
+  has no build step, so `app.js` and `style.css` are now stamped with their
+  modification time when the page is served.
+
 ## [0.4.2] — 2026-12-21
 
 ### Fixed

@@ -277,6 +277,39 @@ you start a model.
 | WS | `/ws` | 1 Hz metrics, server states, downloads; log lines as they arrive |
 | POST | `/api/chat` | streaming passthrough; `{instance, model?, messages}` |
 | ANY | `/proxy/{id}/{path}` | passthrough to one server (`/slots`, `/metrics`, …) |
+| GET | `/api/images/config` | sd-cli availability, discovered components, saved settings |
+| POST | `/api/images/generate` · `cancel` | queue a picture / stop the one running |
+| POST | `/api/images/upload` · `delete` | store a reference image / remove one from the gallery |
+| GET | `/api/images/file/{name}` | fetch a generated picture |
+
+### OpenAI-compatible image endpoints
+
+Anything that already speaks OpenAI's image API can point at the panel and get
+pictures out of stable-diffusion.cpp instead. Both block until the picture is
+finished, which on modest hardware means a minute or more — set a long timeout.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| POST | `/v1/images/generations` | JSON: `prompt`, `model?`, `n?`, `size?`, `response_format?` |
+| POST | `/v1/images/edits` | multipart (`image`, `prompt`) or JSON with a base64 `image` |
+
+`model` is matched against the installed diffusion models by path, filename or
+stem; anything else falls back to the last one used, because callers send
+whatever their config happens to say. `size` is `WIDTHxHEIGHT`. `n` is capped at
+4 — each one is a full diffusion run on your machine, not a cloud batch — and
+each gets its own seed. `response_format` is `b64_json` (the default) or `url`.
+
+```bash
+curl http://localhost:8080/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "a yellow rubber duck", "size": "512x512", "response_format": "url"}'
+
+curl http://localhost:8080/v1/images/edits \
+  -F 'image=@photo.png' -F 'prompt=make the bicycle blue'
+```
+
+A request is refused with `507` when the weights would not fit in what is left
+of RAM, rather than taking the machine down with it.
 
 Interactive docs at `/api/docs`.
 
