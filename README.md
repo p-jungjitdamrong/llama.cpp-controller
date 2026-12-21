@@ -347,10 +347,22 @@ from the folders by name (Klein 9B takes Qwen3 8B, 4B takes Qwen3 4B).
 
 ```json
 "api_presets": {
-  "fast-512": {"model": "flux-2-klein-4b-Q4_0", "width": 512, "height": 512, "steps": 3}
+  "fast-512": {
+    "model": "flux-2-klein-4b-Q4_0",
+    "llm": "~/sd-models/text_encoders/qwen3-4b-abl-q4_0.gguf",
+    "vae": "~/sd-models/vae/flux2-vae-small.safetensors",
+    "width": 512, "height": 768, "steps": 4, "cfg_scale": 1,
+    "sampling_method": "euler", "scheduler": "flux2",
+    "offload_to_cpu": true, "flash_attn": "on", "extra_args": "--conv-direct off"
+  }
 },
 "api_default_preset": "fast-512"
 ```
+
+Naming the text encoder and VAE here is worth the extra lines even though a
+preset that leaves them out still works: the missing fields come from whatever
+the panel last saved for that model, so a change made while experimenting in
+the UI reaches API callers too. Spelling them out keeps the two apart.
 
 `/v1/models` lists the names `model` accepts — the installed diffusion models
 and checkpoints, by stem. sd-server answered this with one fixed
