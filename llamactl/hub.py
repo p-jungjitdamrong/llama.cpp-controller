@@ -24,18 +24,43 @@ CHUNK = 1 << 20  # 1 MiB
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
 
+# What a gated repo looks like from here: the file list is public, the bytes
+# are not. Saying so beats passing httpx's own wording to the dashboard.
+GATED = ("this repo is gated — accept its licence on the Hugging Face page, "
+         "then put a read token in Settings")
 
-async def search(query: str, limit: int = 20) -> list[dict[str, Any]]:
-    """Repos matching `query` that ship GGUF files, most downloaded first."""
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+async def repo_info(repo: str, token: str = "") -> dict[str, Any]:
+    """A repo's metadata, including whether it is gated."""
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        response = await client.get(f"{API}/models/{repo}", headers=_auth(token))
+        response.raise_for_status()
+        return response.json()
+
+
+async def search(query: str, limit: int = 20, tag: str = "gguf",
+                 token: str = "") -> list[dict[str, Any]]:
+    """Repos matching `query`, most downloaded first.
+
+    `tag` narrows the hits to one kind of repo: "gguf" for llama.cpp models,
+    "lora" for adapters. The two searches want different answers — "flux klein"
+    tagged lora returns adapters for it, untagged it returns the model itself —
+    so an empty tag, meaning no narrowing at all, is also allowed.
+    """
     params = {
         "search": query,
-        "filter": "gguf",
         "sort": "downloads",
         "direction": "-1",
         "limit": str(limit),
     }
+    if tag:
+        params["filter"] = tag
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        response = await client.get(f"{API}/models", params=params)
+        response = await client.get(f"{API}/models", params=params, headers=_auth(token))
         response.raise_for_status()
         data = response.json()
     return [
@@ -50,11 +75,16 @@ async def search(query: str, limit: int = 20) -> list[dict[str, Any]]:
     ]
 
 
-async def list_files(repo: str) -> list[dict[str, Any]]:
-    """GGUF files in a repo, including ones inside quant subdirectories."""
+async def list_files(repo: str, suffixes: tuple[str, ...] = (".gguf",),
+                     token: str = "") -> list[dict[str, Any]]:
+    """Weight files in a repo, including ones inside subdirectories.
+
+    `suffixes` is what counts as a weight file: GGUF for llama.cpp models,
+    safetensors and friends for the adapters the Images tab installs.
+    """
     url = f"{API}/models/{repo}/tree/main"
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        response = await client.get(url, params={"recursive": "true"})
+        response = await client.get(url, params={"recursive": "true"}, headers=_auth(token))
         response.raise_for_status()
         entries = response.json()
     files = [
@@ -65,7 +95,7 @@ async def list_files(repo: str) -> list[dict[str, Any]]:
             "is_projector": "mmproj" in entry["path"].lower(),
         }
         for entry in entries
-        if entry.get("type") == "file" and entry["path"].lower().endswith(".gguf")
+        if entry.get("type") == "file" and entry["path"].lower().endswith(suffixes)
     ]
     return sorted(files, key=lambda f: f["size"])
 
@@ -75,13 +105,14 @@ class Download:
 
     _counter = 0
 
-    def __init__(self, repo: str, path: str, dest: Path) -> None:
+    def __init__(self, repo: str, path: str, dest: Path, token: str = "") -> None:
         Download._counter += 1
         self.id = Download._counter
         self.repo = repo
         self.path = path
         self.name = path.rsplit("/", 1)[-1]
         self.dest = dest
+        self.token = token
         self.part = dest.with_suffix(dest.suffix + ".part")
         self.total = 0
         self.downloaded = 0
@@ -119,19 +150,25 @@ class Downloader:
     def public(self) -> list[dict[str, Any]]:
         return [job.public() for job in sorted(self.jobs.values(), key=lambda j: -j.id)]
 
-    def start(self, repo: str, path: str) -> Download:
+    def start(self, repo: str, path: str, dest_dir: Path | None = None,
+              suffixes: tuple[str, ...] = (".gguf",), token: str = "") -> Download:
+        """Begin fetching one file. `dest_dir` overrides the downloader's own,
+        so the same machinery — resume, progress, cancel — serves the model
+        directory and the Images tab's adapter folder alike.
+        """
         safe = _SAFE_NAME.sub("_", path.rsplit("/", 1)[-1])
-        if not safe.lower().endswith(".gguf"):
-            raise ValueError("only .gguf files can be downloaded")
-        self.dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = self.dest_dir / safe
+        if not safe.lower().endswith(suffixes):
+            raise ValueError(f"only {', '.join(suffixes)} files can be downloaded")
+        directory = dest_dir or self.dest_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / safe
         if dest.exists():
             raise FileExistsError(f"{dest} already exists")
         for job in self.jobs.values():
             if job.dest == dest and job.status in ("queued", "downloading"):
                 raise FileExistsError(f"{safe} is already downloading")
 
-        job = Download(repo, path, dest)
+        job = Download(repo, path, dest, token)
         self.jobs[job.id] = job
         job.task = asyncio.create_task(self._run(job))
         return job
@@ -154,6 +191,7 @@ class Downloader:
         url = RESOLVE.format(repo=job.repo, path=job.path)
         resume_from = job.part.stat().st_size if job.part.exists() else 0
         headers = {"Range": f"bytes={resume_from}-"} if resume_from else {}
+        headers.update(_auth(job.token))
         job.status = "downloading"
         job.downloaded = resume_from
         last_time, last_bytes = time.monotonic(), resume_from
@@ -190,6 +228,10 @@ class Downloader:
         except asyncio.CancelledError:
             job.status = "cancelled"
             raise
+        except httpx.HTTPStatusError as exc:
+            job.status = "error"
+            job.error = (GATED if exc.response.status_code in (401, 403)
+                         else f"HTTP {exc.response.status_code} fetching {job.path}")
         except (httpx.HTTPError, OSError) as exc:
             job.status = "error"
             job.error = f"{type(exc).__name__}: {exc}"

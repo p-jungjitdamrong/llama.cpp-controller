@@ -192,11 +192,29 @@
           <form id="img-form" class="img-form">
             <div class="params img-row">
               <label class="full">Diffusion model
-                <select id="img-diffusion" class="input"></select></label>
+                <span class="img-pick">
+                  <select id="img-diffusion" class="input"></select>
+                  <button type="button" class="btn small ghost img-del"
+                          data-for="img-diffusion" data-kind="diffusion_models"
+                          title="Delete the selected file"
+                          aria-label="Delete the selected diffusion model">&times;</button>
+                </span></label>
               <label>Text encoder
-                <select id="img-llm" class="input"></select></label>
+                <span class="img-pick">
+                  <select id="img-llm" class="input"></select>
+                  <button type="button" class="btn small ghost img-del"
+                          data-for="img-llm" data-kind="text_encoders"
+                          title="Delete the selected file"
+                          aria-label="Delete the selected text encoder">&times;</button>
+                </span></label>
               <label>VAE
-                <select id="img-vae" class="input"></select></label>
+                <span class="img-pick">
+                  <select id="img-vae" class="input"></select>
+                  <button type="button" class="btn small ghost img-del"
+                          data-for="img-vae" data-kind="vae"
+                          title="Delete the selected file"
+                          aria-label="Delete the selected VAE">&times;</button>
+                </span></label>
             </div>
 
             <label class="img-prompt-label">Prompt
@@ -217,14 +235,52 @@
               <div id="img-ref-list" class="img-ref-list"></div>
             </div>
 
-            <div id="img-loras" class="img-refs" hidden>
-              <div class="img-refs-head"><strong>LoRAs</strong></div>
+            <div id="img-loras" class="img-refs">
+              <div class="img-refs-head">
+                <strong>LoRAs</strong>
+                <label class="btn small ghost">
+                  Upload a file
+                  <input id="img-lora-input" type="file"
+                         accept=".safetensors,.gguf,.ckpt,.pt,.sft" hidden>
+                </label>
+              </div>
               <p class="dim tiny">Small adapters that bend the model toward a style or a
                 subject. Tick the ones to apply and set how hard each one pulls: 1.0 is
                 the strength it was trained at, lower is subtler, and a negative weight
                 pushes the other way. They have to match the base model — a LoRA built
-                for SDXL does nothing to FLUX.</p>
+                for SDXL does nothing to FLUX, and one built for a 9B does nothing to a
+                4B of the same family.</p>
+              <div class="img-lora-get">
+                <select id="img-get-kind" class="input" title="where the file is installed">
+                  <option value="loras" selected>loras/</option>
+                  <option value="text_encoders">text_encoders/</option>
+                  <option value="diffusion_models">diffusion_models/</option>
+                  <option value="vae">vae/</option>
+                  <option value="checkpoints">checkpoints/</option>
+                </select>
+                <input id="img-lora-url" class="input" type="text" spellcheck="false"
+                       placeholder="a name to search for — or a huggingface.co link">
+                <button id="img-lora-fetch" class="btn small" type="button">Fetch</button>
+              </div>
+              <p class="dim tiny">The folder on the left is where the file lands, so this
+                installs a text encoder, VAE or diffusion model as readily as a LoRA — it
+                also sets where the Upload button puts its file. Type a name to search
+                Hugging Face, or paste a page, <code>blob</code> or <code>resolve</code>
+                link to go straight to one repo; either way the controller does the
+                downloading, so nothing passes through this browser. Searching for a
+                LoRA looks only at repos tagged as adapters, which is why the same
+                words find different things depending on the folder. Check the size
+                before you pick: a repo lists every weight it holds, and a base model
+                runs to gigabytes.</p>
+              <div id="img-lora-pick" class="img-lora-pick" hidden></div>
               <div id="img-lora-list" class="img-lora-list"></div>
+              <p id="img-lora-empty" class="dim tiny" hidden>Nothing in <code>loras/</code>
+                yet — fetch one by link, upload a file, or drop it in that folder.</p>
+              <div class="img-lora-foot">
+                <p id="img-lora-status" class="tiny" hidden></p>
+                <button id="img-lora-stop" class="btn small danger" type="button"
+                        hidden>Stop download</button>
+              </div>
             </div>
 
             <div class="params img-row">
@@ -253,6 +309,9 @@
             <div class="img-actions">
               <button class="btn primary" id="img-generate" type="submit">Generate</button>
               <button class="btn danger" id="img-cancel" type="button" hidden>Stop</button>
+              <button class="btn" id="img-save-preset" type="button"
+                      title="Store these settings under a name API callers can ask for"
+                      >Save as API preset</button>
               <span class="dim tiny" id="img-note"></span>
             </div>
           </form>
@@ -382,6 +441,15 @@
           <label>Model directories <span class="hint">one per line</span>
             <textarea id="s-dirs" class="input" rows="5"></textarea></label>
           <p class="dim tiny" id="s-download-note"></p>
+          <label>Hugging Face token <span class="hint">for gated repos</span>
+            <input id="s-hf-token" class="input" type="password" autocomplete="off"
+                   placeholder="hf_…"></label>
+          <p class="dim tiny">A gated repo lists its files to anyone and refuses the
+            download with a 401. Accept its licence on the model page, then paste a
+            read token from
+            <a href="https://huggingface.co/settings/tokens" target="_blank"
+               rel="noreferrer">huggingface.co/settings/tokens</a>. Stored in
+            <code>config.json</code> on the host and never sent back to this page.</p>
         </section>
 
         <section class="sbox">
@@ -397,6 +465,19 @@
             <input id="s-sd-dir" class="input" type="text" placeholder="~/sd-models"></label>
           <label>Save images to
             <input id="s-img-out" class="input" type="text" placeholder="~/generated-images"></label>
+        </section>
+
+        <section class="sbox">
+          <h4>API presets</h4>
+          <p class="dim tiny">Named setups for clients that can only send a prompt.
+            A caller puts the name in <code>model</code> and gets the whole setup;
+            anything it does send still wins. The default is used when a caller
+            names nothing, or names something that is not installed — which is
+            what makes a client hard-wired to <code>dall-e-3</code> work here.</p>
+          <div id="preset-list" class="preset-list"></div>
+          <p id="preset-empty" class="dim tiny" hidden>None yet. Set up a picture
+            in the Images tab, then use <strong>Save as API preset</strong> there.</p>
+          <p id="preset-status" class="tiny" hidden></p>
         </section>
 
         <section class="sbox">

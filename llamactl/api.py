@@ -17,7 +17,7 @@ import secrets
 import shutil
 import signal
 import time
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,8 @@ from fastapi.staticfiles import StaticFiles
 from . import __author__, __url__, __version__, hub
 from .config import Config, LaunchParams
 from .hub import Downloader
-from .imagegen import ImageGenerator, ImageParams, discover as discover_components
+from .imagegen import (COMPONENTS, WEIGHT_SUFFIXES, ImageGenerator, ImageParams,
+                        discover as discover_components, output_suffix)
 from .metrics import Monitor
 from .models import ModelIndex
 from .supervisor import ServerInstance, SupervisorPool, find_external_servers
@@ -169,6 +170,11 @@ def create_app(cfg: Config) -> FastAPI:
     async def get_config() -> dict[str, Any]:
         return cfg.public_dict()
 
+    # What a preset may carry: "model" names the diffusion model or checkpoint,
+    # the rest are ImageParams fields. Anything else is a typo that would be
+    # saved and then silently ignored at generation time.
+    ALLOWED_PRESET_FIELDS = {"model"} | {f.name for f in fields(ImageParams)}
+
     @app.post("/api/config")
     async def set_config(patch: dict = Body(...)) -> dict[str, Any]:
         if "llama_server_bin" in patch:
@@ -207,6 +213,30 @@ def create_app(cfg: Config) -> FastAPI:
             if not raw:
                 raise HTTPException(400, "an output directory is required")
             cfg.image_output_dir = raw
+        if "api_presets" in patch:
+            # Named setups for API callers. Hand-editing config.json meant
+            # stopping the controller first, because it holds the config in
+            # memory and writes the whole file back on the next save.
+            presets = patch["api_presets"]
+            if not isinstance(presets, dict):
+                raise HTTPException(400, "api_presets must be an object")
+            for name, body in presets.items():
+                if not isinstance(body, dict):
+                    raise HTTPException(400, f"preset {name!r} must be an object")
+                unknown = set(body) - ALLOWED_PRESET_FIELDS
+                if unknown:
+                    raise HTTPException(400, f"preset {name!r} has unknown field(s): "
+                                             f"{', '.join(sorted(unknown))}")
+            cfg.api_presets = presets
+        if "api_default_preset" in patch:
+            wanted = str(patch["api_default_preset"] or "")
+            if wanted and wanted not in (cfg.api_presets or {}):
+                raise HTTPException(400, f"no preset named {wanted!r}")
+            cfg.api_default_preset = wanted
+        if "hf_token" in patch:
+            # sent only when the field was actually edited, so saving the page
+            # with it left blank keeps the stored token rather than wiping it
+            cfg.hf_token = str(patch["hf_token"]).strip()
         if "defaults" in patch:
             cfg.defaults = LaunchParams.from_dict(patch["defaults"])
         cfg.save()
@@ -404,14 +434,14 @@ def create_app(cfg: Config) -> FastAPI:
         if not q.strip():
             return {"results": []}
         try:
-            return {"results": await hub.search(q.strip(), limit)}
+            return {"results": await hub.search(q.strip(), limit, token=cfg.hf_token)}
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"hugging face unreachable: {exc}") from exc
 
     @app.get("/api/hub/files")
     async def hub_files(repo: str) -> dict[str, Any]:
         try:
-            files = await hub.list_files(repo)
+            files = await hub.list_files(repo, token=cfg.hf_token)
         except httpx.HTTPStatusError as exc:
             raise HTTPException(exc.response.status_code, f"repo not found: {repo}") from exc
         except httpx.HTTPError as exc:
@@ -424,7 +454,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not repo or not path:
             raise HTTPException(400, "repo and path are required")
         try:
-            job = downloader.start(repo, path)
+            job = downloader.start(repo, path, token=cfg.hf_token)
         except (ValueError, FileExistsError) as exc:
             raise HTTPException(409, str(exc)) from exc
         return job.public()
@@ -710,6 +740,192 @@ def create_app(cfg: Config) -> FastAPI:
         dest.write_bytes(blob)
         return {"path": str(dest), "name": dest.name, "size": len(blob)}
 
+    # a text encoder runs to several gigabytes; this only stops a runaway upload
+    LORA_MAX_BYTES = 16 << 30
+    LORA_SUFFIXES = tuple(WEIGHT_SUFFIXES)
+
+    # its own downloader, so component fetches never appear among the model
+    # downloads in the Download tab, which reads a different list
+    lora_downloads = Downloader(Path(cfg.sd_model_dir).expanduser() / "loras")
+
+    def component_dir(kind: str) -> Path:
+        """The folder one kind of component lives in.
+
+        Read fresh each time, because Settings can move the component
+        directory, and checked against the known kinds, because the name
+        arrives from the browser and is joined onto a path.
+        """
+        key = str(kind or "loras").strip()
+        if key not in COMPONENTS:
+            raise HTTPException(400, f"unknown component {key!r} — "
+                                     f"one of {', '.join(COMPONENTS)}")
+        return Path(cfg.sd_model_dir).expanduser() / key
+
+    def parse_hf_target(text: str) -> tuple[str, str]:
+        """A Hugging Face link or `owner/name` as (repo, file path or "").
+
+        Takes the page URL, a blob or resolve link, or the bare id, because
+        those are what a person actually has to hand: the address bar, or the
+        id printed on the model card.
+        """
+        raw = re.sub(r"^https?://(?:www\.)?huggingface\.co/", "", str(text or "").strip())
+        raw = raw.split("?", 1)[0].split("#", 1)[0].strip("/")
+        if not raw:
+            raise HTTPException(400, "paste a Hugging Face link, or an owner/name id")
+        parts = raw.split("/")
+        if parts[0] in ("datasets", "spaces", "collections"):
+            raise HTTPException(400, f"that is a {parts[0]} link, not a model")
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            raise HTTPException(400, f"{text!r} does not name a Hugging Face model")
+        repo, rest = "/".join(parts[:2]), parts[2:]
+        if rest and rest[0] in ("blob", "resolve"):
+            return repo, "/".join(rest[2:])     # drop the revision segment too
+        if rest and rest[0] == "tree":
+            return repo, ""
+        return repo, "/".join(rest)
+
+    # Searching for an adapter and searching for a model want different hits:
+    # "flux klein" tagged lora finds adapters for it, untagged it finds the
+    # model. The destination folder already says which of the two is wanted.
+    SEARCH_TAG = {"loras": "lora"}
+
+    @app.get("/api/images/component/search")
+    async def images_component_search(q: str, kind: str = "loras",
+                                      limit: int = 20) -> dict[str, Any]:
+        """Repos matching a plain name, so a link is not the only way in."""
+        component_dir(kind)                      # rejects an unknown folder
+        if not q.strip():
+            return {"results": []}
+        try:
+            results = await hub.search(q.strip(), limit, SEARCH_TAG.get(kind, ""),
+                                       cfg.hf_token)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"hugging face unreachable: {exc}") from exc
+        return {"results": results}
+
+    @app.get("/api/images/component/resolve")
+    async def images_lora_resolve(url: str, kind: str = "loras") -> dict[str, Any]:
+        """What a pasted link points at: the repo, and the weights inside it."""
+        repo, wanted = parse_hf_target(url)
+        try:
+            files = await hub.list_files(repo, LORA_SUFFIXES, cfg.hf_token)
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(exc.response.status_code, f"repo not found: {repo}") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"hugging face unreachable: {exc}") from exc
+        if not files:
+            raise HTTPException(404, f"{repo} has no {', '.join(LORA_SUFFIXES)} file")
+        if wanted:
+            # the link named one file, so offer that rather than the whole repo
+            files = [f for f in files if f["path"] == wanted] or files
+        installed = {p.name for p in component_dir(kind).glob("*") if p.is_file()}
+        for entry in files:
+            entry["installed"] = entry["name"] in installed
+        # A gated repo lists its files to anyone and refuses the bytes, so the
+        # warning has to come now — by download time the choice is already made.
+        gated = False
+        with contextlib.suppress(httpx.HTTPError):
+            gated = bool((await hub.repo_info(repo, cfg.hf_token)).get("gated"))
+        return {"repo": repo, "files": files, "wanted": wanted,
+                "gated": gated and not cfg.hf_token}
+
+    @app.post("/api/images/component/fetch")
+    async def images_lora_fetch(payload: dict = Body(...)) -> dict[str, Any]:
+        """Download one weight file straight into its component folder."""
+        repo, path = str(payload.get("repo") or ""), str(payload.get("path") or "")
+        if not repo or not path:
+            raise HTTPException(400, "repo and path are required")
+        directory = component_dir(payload.get("kind") or "loras")
+        try:
+            job = lora_downloads.start(repo, path, directory, LORA_SUFFIXES, cfg.hf_token)
+        except (ValueError, FileExistsError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return job.public()
+
+    @app.get("/api/images/component/downloads")
+    async def images_lora_downloads(kind: str = "loras") -> dict[str, Any]:
+        return {"downloads": lora_downloads.public(), "dest": str(component_dir(kind))}
+
+    @app.post("/api/images/component/cancel")
+    async def images_lora_cancel(payload: dict = Body(...)) -> dict[str, Any]:
+        job_id = int(payload.get("id") or 0)
+        if not lora_downloads.cancel(job_id) and not lora_downloads.forget(job_id):
+            raise HTTPException(404, "no such download")
+        return {"ok": True}
+
+    @app.post("/api/images/component/upload")
+    async def images_lora_upload(request: Request) -> dict[str, Any]:
+        """Install a weight file, streamed to disk rather than buffered in memory.
+
+        The reference-image upload takes a data URL, which suits a photo and is
+        hopeless here: base64 would hold the whole file, a third larger again,
+        in memory before a byte reached the disk.
+        """
+        name = Path(str(request.query_params.get("name") or "")).name
+        if not name or Path(name).suffix.lower() not in WEIGHT_SUFFIXES:
+            raise HTTPException(400, f"a weight file ends in {', '.join(WEIGHT_SUFFIXES)}")
+        if any(ch in Path(name).stem for ch in "<>:"):
+            # the <lora:stem:weight> tag has no escape for these, so the file
+            # would be unusable the moment it was installed
+            raise HTTPException(400, "a weight filename cannot contain < > or :")
+
+        directory = component_dir(request.query_params.get("kind") or "loras")
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / name
+        if dest.exists():
+            raise HTTPException(409, f"{name} is already installed")
+
+        # written under a dot name first, so an upload that dies halfway cannot
+        # leave a part file behind for the panel to offer as a usable component
+        part = directory / f".{name}.part"
+        written = 0
+        try:
+            with part.open("wb") as handle:
+                async for chunk in request.stream():
+                    written += len(chunk)
+                    if written > LORA_MAX_BYTES:
+                        raise HTTPException(413, "a file over 16 GB is refused")
+                    handle.write(chunk)
+            if not written:
+                raise HTTPException(400, "the upload was empty")
+            part.replace(dest)
+        except HTTPException:
+            part.unlink(missing_ok=True)
+            raise
+        except OSError as exc:
+            part.unlink(missing_ok=True)
+            raise HTTPException(500, f"could not write {name}: {exc}") from exc
+        return {"name": name, "path": str(dest), "size": written}
+
+    @app.post("/api/images/component/delete")
+    async def images_lora_delete(payload: dict = Body(...)) -> dict[str, Any]:
+        """Remove an adapter from `loras/`, and from anything that still names it.
+
+        A preset or the last-run settings may hold the path, and a stale one
+        stops the next generation with a missing-file error that points at a
+        file the panel no longer shows. Forgetting the name is part of the
+        delete, not a tidy-up for later.
+        """
+        name = Path(str(payload.get("name") or "")).name
+        if not name:
+            raise HTTPException(400, "which file?")
+        directory = component_dir(payload.get("kind") or "loras")
+        target = directory / name
+        if not target.is_file():
+            raise HTTPException(404, f"no {name} under {directory}")
+        target.unlink()
+
+        gone = str(target)
+
+        def without(entry: dict[str, Any]) -> dict[str, Any]:
+            kept = [l for l in entry.get("loras", []) if l.get("path") != gone]
+            return {**entry, "loras": kept} if len(kept) != len(entry.get("loras", [])) else entry
+
+        cfg.image_presets = {k: without(v) for k, v in (cfg.image_presets or {}).items()}
+        cfg.image_last = without(cfg.image_last or {})
+        cfg.save()
+        return {"deleted": name}
+
     @app.post("/api/images/delete")
     async def images_delete(payload: dict = Body(...)) -> dict[str, Any]:
         try:
@@ -745,20 +961,33 @@ def create_app(cfg: Config) -> FastAPI:
                 fields[name] = payload.decode("utf-8", "replace")
         return fields
 
-    def resolve_model(wanted: str) -> tuple[str, str]:
-        """Map an OpenAI `model` name onto an installed model: ("diffusion" | "checkpoint", path).
+    def find_model(wanted: str) -> tuple[str, str] | None:
+        """The installed model a name refers to, or None when nothing matches.
 
-        Diffusion models (FLUX and the like, three files) are looked up first, then
-        single-file checkpoints (SD 1.x/SDXL). Callers send whatever their config says —
-        often a name from another service entirely — so a miss falls back to the last
-        diffusion model used rather than failing a request that is otherwise fine.
+        Diffusion models (FLUX and the like, three files) are looked up before
+        single-file checkpoints (SD 1.x/SDXL), by path, file name or stem.
         """
-        found = discover_components(cfg.sd_model_dir)
         wanted = (wanted or "").strip()
+        if not wanted:
+            return None
+        found = discover_components(cfg.sd_model_dir)
         for kind, key in (("diffusion", "diffusion_models"), ("checkpoint", "checkpoints")):
             for entry in found.get(key, []):
                 if wanted in (entry["path"], entry["name"], Path(entry["name"]).stem):
                     return kind, entry["path"]
+        return None
+
+    def resolve_model(wanted: str) -> tuple[str, str]:
+        """An OpenAI `model` name as ("diffusion" | "checkpoint", path).
+
+        Callers send whatever their config happens to say, so a miss still
+        produces a picture rather than an error. By then the default preset has
+        already had its turn, and this is the last resort.
+        """
+        hit = find_model(wanted)
+        if hit is not None:
+            return hit
+        found = discover_components(cfg.sd_model_dir)
         last = (cfg.image_last or {}).get("diffusion_model")
         if last and Path(last).is_file():
             return "diffusion", last
@@ -776,14 +1005,79 @@ def create_app(cfg: Config) -> FastAPI:
                 return {**entry, "path": found["path"]}
         raise HTTPException(400, f"no LoRA named {path!r} under {cfg.sd_model_dir}/loras")
 
+    # FLUX.2 Klein comes in two sizes and each has its own text encoder: the 4B
+    # takes Qwen3 4B, the 9B takes Qwen3 8B. Pairing them wrongly does not fail
+    # loudly — it returns a picture that quietly ignored most of the prompt.
+    ENCODER_FOR_SIZE = {"9b": "8b", "4b": "4b"}
+
+    def guess_components(path: str) -> dict[str, Any]:
+        """The text encoder and VAE a model probably wants, read off the folders.
+
+        Only used when nothing has been saved for that model. A guess is better
+        than borrowing another model's components, but it is still a guess, so
+        it is made from the model's own name rather than from what ran last.
+        """
+        found = discover_components(cfg.sd_model_dir)
+        stem = Path(path).stem.lower()
+        guessed: dict[str, Any] = {}
+
+        encoders = found.get("text_encoders", [])
+        size = next((want for key, want in ENCODER_FOR_SIZE.items() if key in stem), "")
+        pick = next((e for e in encoders if size and size in e["name"].lower()), None)
+        if pick is None and len(encoders) == 1:
+            pick = encoders[0]          # only one installed: no ambiguity to resolve
+        if pick is not None:
+            guessed["llm"] = pick["path"]
+
+        vaes = found.get("vae", [])
+        if vaes:
+            guessed["vae"] = vaes[0]["path"]
+        return guessed
+
+    def preset_for(path: str) -> dict[str, Any]:
+        """The saved settings for one diffusion model.
+
+        The panel's last run is not a safe stand-in for a model that has none of
+        its own: a caller naming the 9B would inherit the 4B's text encoder.
+        """
+        saved = (cfg.image_presets or {}).get(path)
+        if saved:
+            return dict(saved)
+        last = cfg.image_last or {}
+        if last.get("diffusion_model") == path:
+            return dict(last)           # the panel ran this very model last
+        return guess_components(path)
+
+    def apply_named_preset(data: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        """Expand a `model` naming an `api_presets` entry into that preset's fields.
+
+        The caller's own fields still win, so a preset supplies the defaults for
+        a client that knows how to send little more than a prompt.
+        """
+        presets = cfg.api_presets or {}
+        wanted = str(data.get("model") or "")
+        name = wanted if wanted in presets else ""
+        if not name and find_model(wanted) is None:
+            # nothing installed answers to this name, and an empty one means the
+            # caller expressed no preference: take the configured default rather
+            # than the panel's last run, which no API caller can see
+            name = cfg.api_default_preset if cfg.api_default_preset in presets else ""
+        if not name:
+            return data, wanted
+        preset = presets[name]
+        merged = dict(preset)
+        merged.update({k: v for k, v in data.items() if k != "model" and v is not None})
+        return merged, str(preset.get("model") or "")
+
     def image_params_for_request(data: dict[str, Any]) -> ImageParams:
-        kind, path = resolve_model(str(data.get("model") or ""))
+        data, wanted = apply_named_preset(data)
+        kind, path = resolve_model(wanted)
         if kind == "checkpoint":
-            # the panel's last run is a FLUX setup (text encoder, VAE, flux2 scheduler) that
-            # would break a checkpoint: start from the defaults instead, without a scheduler
+            # a FLUX setup (text encoder, VAE, flux2 scheduler) would break a
+            # checkpoint: start from the defaults instead, without a scheduler
             base: dict[str, Any] = {"scheduler": ""}
         else:
-            base = dict(cfg.image_last or {})
+            base = preset_for(path)
         base.update({k: v for k, v in data.items() if v is not None})
         params = ImageParams.from_dict(base)
         params.loras = [resolve_lora(entry) for entry in params.loras]
@@ -792,7 +1086,9 @@ def create_app(cfg: Config) -> FastAPI:
             params.llm = params.vae = ""
         else:
             params.diffusion_model, params.checkpoint = path, ""
-        params.init_image = ""  # only set from an uploaded picture below, never a caller's path
+        # both are only ever set from an uploaded picture below: a caller must not
+        # be able to name a path on this machine and have sd-cli read it
+        params.init_image = params.mask = ""
         size = str(data.get("size") or "").strip().lower()
         if size and size != "auto":
             # reject anything unparseable rather than quietly keeping the
@@ -824,7 +1120,8 @@ def create_app(cfg: Config) -> FastAPI:
                                 + f"/api/images/file/{job.output.name}"})
             else:
                 results.append({"b64_json": base64.b64encode(job.output.read_bytes()).decode()})
-        return {"created": int(time.time()), "data": results}
+        return {"created": int(time.time()), "data": results,
+                "output_format": output_suffix(params.output_format)}
 
     def image_count(raw: Any) -> int:
         try:
@@ -835,6 +1132,37 @@ def create_app(cfg: Config) -> FastAPI:
             # each one is a full diffusion run on this machine, not a cloud batch
             raise HTTPException(400, "n must be between 1 and 4")
         return count
+
+    @app.get("/v1/models")
+    async def openai_models() -> dict[str, Any]:
+        """The names an OpenAI client may put in `model`.
+
+        sd-server answered with a single "sd-cpp-local", because it holds one
+        model at a time. The controller chooses a model per request, so the
+        useful answer is the list `resolve_model` will actually accept.
+        """
+        data, seen = [], set()
+        for name in (cfg.api_presets or {}):
+            seen.add(name)
+            entry: dict[str, Any] = {"id": name, "object": "model",
+                                     "created": 0, "owned_by": "preset"}
+            if name == cfg.api_default_preset:
+                entry["default"] = True   # what a caller gets by naming nothing
+            data.append(entry)
+        found = discover_components(cfg.sd_model_dir)
+        for key in ("diffusion_models", "checkpoints"):
+            for entry in found.get(key, []):
+                name = Path(entry["name"]).stem
+                if name in seen:
+                    continue   # resolve_model takes the first match, so list it once
+                seen.add(name)
+                try:
+                    created = int(Path(entry["path"]).stat().st_mtime)
+                except OSError:
+                    created = 0
+                data.append({"id": name, "object": "model",
+                             "created": created, "owned_by": "local"})
+        return {"object": "list", "data": data}
 
     @app.post("/v1/images/generations")
     async def openai_images_generations(request: Request) -> dict[str, Any]:
@@ -853,23 +1181,33 @@ def create_app(cfg: Config) -> FastAPI:
         """OpenAI sends this as multipart; JSON with a data URL is accepted too."""
         content_type = request.headers.get("content-type", "")
         refs: list[bytes] = []
+        mask_blob: bytes | None = None
+
+        def decoded(item: Any, what: str) -> bytes:
+            encoded = str(item).split(",", 1)[-1]
+            try:
+                return base64.b64decode(encoded, validate=True)
+            except (ValueError, TypeError):
+                raise HTTPException(400, f"{what} is not valid base64") from None
+
         if content_type.startswith("multipart/form-data"):
             form = parse_multipart(await request.body(), content_type)
             data = {k: v for k, v in form.items() if k != "_files"}
             for key, (_, blob) in form["_files"].items():
                 if key.startswith("image"):
                     refs.append(blob)
+                elif key in ("mask", "mask_image"):
+                    mask_blob = blob
         else:
             data = await request.json()
             raw_images = data.get("image")
             for item in (raw_images if isinstance(raw_images, list) else [raw_images]):
                 if not item:
                     continue
-                encoded = str(item).split(",", 1)[-1]
-                try:
-                    refs.append(base64.b64decode(encoded, validate=True))
-                except (ValueError, TypeError):
-                    raise HTTPException(400, "image is not valid base64") from None
+                refs.append(decoded(item, "image"))
+            raw_mask = data.get("mask") or data.get("mask_image")
+            if raw_mask:
+                mask_blob = decoded(raw_mask, "mask")
 
         if not refs:
             raise HTTPException(400, "an image to edit is required")
@@ -886,11 +1224,23 @@ def create_app(cfg: Config) -> FastAPI:
             dest.write_bytes(blob)
             paths.append(str(dest))
 
+        mask_path = ""
+        if mask_blob is not None:
+            if len(mask_blob) > 24 << 20:
+                raise HTTPException(413, "the mask is larger than 24 MB")
+            dest = ref_dir / f"api-{int(time.time() * 1000)}-mask.png"
+            dest.write_bytes(mask_blob)
+            mask_path = str(dest)
+
         params = image_params_for_request(data)
         params.prompt = str(data["prompt"])
-        if params.checkpoint:
-            # SD 1.x/SDXL have no reference-image input: edit the first picture as img2img
+        if params.checkpoint or mask_path:
+            # Two cases land on img2img. SD 1.x/SDXL have no reference-image
+            # input at all; and sd-cli's --mask only means anything beside -i,
+            # so a masked edit is inpainting even for a model that could have
+            # taken the picture as a reference instead.
             params.ref_images, params.init_image = [], paths[0]
+            params.mask = mask_path
         else:
             params.ref_images = paths
         return await render_images(params, image_count(data.get("n")),

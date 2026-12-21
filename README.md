@@ -282,6 +282,35 @@ you start a model.
 | POST | `/api/images/upload` · `delete` | store a reference image / remove one from the gallery |
 | GET | `/api/images/file/{name}` | fetch a generated picture |
 
+Installing a component needs no shell: the Images tab takes a Hugging Face link
+(`https://huggingface.co/owner/name`, a `blob` or `resolve` link to one file, or
+just `owner/name`) — or a plain name to search for — and downloads it into the
+folder picked beside the box —
+a text encoder, VAE or diffusion model as readily as a LoRA — or uploads one
+already on disk. A LoRA has to match the base model — one built for a Klein 9B
+does nothing to a 4B of the same family.
+
+| Method | Path | Body |
+| --- | --- | --- |
+| GET | `/api/images/component/search` | `?q=&kind=` — repos matching a name |
+| GET | `/api/images/component/resolve` | `?url=&kind=` — the weights a link points at |
+| POST | `/api/images/component/fetch` | `{repo, path, kind}` — download one |
+| GET | `/api/images/component/downloads` | `?kind=` |
+| POST | `/api/images/component/cancel` | `{id}` |
+| POST | `/api/images/component/upload` | `?name=&kind=` with the file as the raw body |
+| POST | `/api/images/component/delete` | `{name, kind}` — remove it, and forget it in presets |
+
+`kind` is one of `diffusion_models`, `text_encoders`, `vae`, `loras` or
+`checkpoints`, and defaults to `loras`.
+
+A gated repo — FLUX.1 dev and the Llama weights among them — lists its files to
+anyone and answers the download with a 401. Accept its licence on the model
+page, then put a read token in Settings → Models; it is kept in `config.json`,
+never sent back to the page, and is used for model downloads too. `.gguf`
+counts as an adapter here because stable-diffusion.cpp accepts one, so check
+the size a repo reports before picking: a base model installed as an adapter
+fails at generation time with `LoRA has no diffusion or text-encoder targets`.
+
 ### OpenAI-compatible image endpoints
 
 Anything that already speaks OpenAI's image API can point at the panel and get
@@ -290,8 +319,30 @@ finished, which on modest hardware means a minute or more — set a long timeout
 
 | Method | Path | Body |
 | --- | --- | --- |
-| POST | `/v1/images/generations` | JSON: `prompt`, `model?`, `n?`, `size?`, `response_format?` |
-| POST | `/v1/images/edits` | multipart (`image`, `prompt`) or JSON with a base64 `image` |
+| GET | `/v1/models` | — |
+| POST | `/v1/images/generations` | JSON: `prompt`, `model?`, `n?`, `size?`, `response_format?`, `output_format?` |
+| POST | `/v1/images/edits` | multipart (`image`, `prompt`, `mask?`) or JSON with a base64 `image` |
+
+`api_presets` in `config.json` names whole setups a client can ask for by
+putting the name in `model` — a model plus any parameters, for a client that
+knows how to send little beyond a prompt. `api_default_preset` names the one
+used when `model` is absent or names nothing installed; without it such a
+request falls back to whatever the panel ran last, which an API caller can
+neither see nor rely on. Fields the caller does send always win over the
+preset. A model with no saved settings has its text encoder and VAE guessed
+from the folders by name (Klein 9B takes Qwen3 8B, 4B takes Qwen3 4B).
+
+```json
+"api_presets": {
+  "fast-512": {"model": "flux-2-klein-4b-Q4_0", "width": 512, "height": 512, "steps": 3}
+},
+"api_default_preset": "fast-512"
+```
+
+`/v1/models` lists the names `model` accepts — the installed diffusion models
+and checkpoints, by stem. sd-server answered this with one fixed
+`sd-cpp-local`, because it holds a single model at a time; the panel picks a
+model per request, so it lists them all.
 
 `model` is matched against the installed diffusion models, then the single-file
 checkpoints under `checkpoints/` (SD 1.x/SDXL, run with `-m`), by path, filename
@@ -305,6 +356,20 @@ An edit sent to a checkpoint, which has no reference-image input, becomes
 img2img from the first picture (`-i`, `strength` 0.75 unless given). `size` is `WIDTHxHEIGHT`. `n` is capped at
 4 — each one is a full diffusion run on your machine, not a cloud batch — and
 each gets its own seed. `response_format` is `b64_json` (the default) or `url`.
+`output_format` is `png` (the default), `jpg` or `webp`; anything else is
+refused rather than quietly written as a PNG.
+
+`/v1/images/edits` also takes OpenAI's `mask` (multipart file or base64), which
+turns the request into inpainting: the mask's white area is redrawn. Because
+`sd-cli`'s `--mask` only means anything beside `-i`, a masked edit runs as
+img2img from the first picture even for a model that would otherwise have taken
+it as a reference. FLUX.2 [klein] is documented for up to 4 reference images;
+neither `sd-cli` nor the panel enforces a cap, and each reference costs real
+time, so sending more is possible but not advisable.
+
+LoRAs are not part of OpenAI's schema. Two ways reach them: the `loras`
+extension field, or `<lora:stem:weight>` written straight into `prompt`, which
+works from a client that only knows the official fields.
 
 ```bash
 curl http://localhost:8080/v1/images/generations \

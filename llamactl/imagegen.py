@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import re
 import shlex
@@ -67,6 +68,36 @@ def available_mb() -> int:
     return 1 << 30  # unknown: do not block the user on a number we cannot read
 
 
+# How a LoRA's tensors are named, in both the conventions in the wild: PEFT's
+# lora_A/lora_B and kohya's lora_down/lora_up. A base model or a text encoder
+# has none of these, which is what tells the two apart — the file extension
+# does not, and neither does anything else visible in a listing.
+_LORA_TENSOR = re.compile(rb"lora_(?:a|b|down|up)\b|\.lora[._]", re.I)
+
+
+def looks_like_lora(path: Path) -> bool:
+    """Whether a weight file is an adapter rather than a model.
+
+    Dropping a text encoder into `loras/` and applying it does not fail at
+    install time — it fails much later, when sd-cli says the LoRA has no
+    targets. Reading the tensor names moves that answer to where it is useful.
+    Only the head of the file is read: both formats put their names there.
+    """
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4 << 20)
+    except OSError:
+        return True            # unreadable is not the same as wrong: don't accuse
+    if path.suffix.lower() == ".safetensors":
+        try:
+            length = int.from_bytes(head[:8], "little")
+            names = json.loads(head[8:8 + length]).keys()
+        except (ValueError, UnicodeDecodeError):
+            return True        # not ours to judge if the header will not parse
+        return any(_LORA_TENSOR.search(name.encode()) for name in names)
+    return bool(_LORA_TENSOR.search(head))
+
+
 def discover(model_dir: str) -> dict[str, list[dict[str, Any]]]:
     """The component files found under `model_dir`, grouped by their directory."""
     root = Path(model_dir).expanduser()
@@ -85,9 +116,28 @@ def discover(model_dir: str) -> dict[str, list[dict[str, Any]]]:
                 size = path.stat().st_size
             except OSError:
                 continue
-            entries.append({"name": path.name, "path": str(path), "size": size})
+            entry = {"name": path.name, "path": str(path), "size": size}
+            if name == "loras":
+                entry["is_lora"] = looks_like_lora(path)
+            entries.append(entry)
         found[name] = entries
     return found
+
+
+# what a caller may ask for -> the suffix sd-cli recognises for that encoder
+OUTPUT_FORMATS = {"png": "png", "jpg": "jpg", "jpeg": "jpg", "webp": "webp"}
+
+
+def output_suffix(fmt: str) -> str:
+    """The file suffix for an output format, which is how sd-cli is told to encode.
+
+    Rejects anything else rather than quietly writing a PNG: a caller that asked
+    for WebP and silently got PNG would only find out downstream.
+    """
+    key = str(fmt or "png").strip().lower().lstrip(".")
+    if key not in OUTPUT_FORMATS:
+        raise ValueError(f"output_format should be png, jpg or webp, not {fmt!r}")
+    return OUTPUT_FORMATS[key]
 
 
 def normalise_lora(entry: Any) -> dict[str, Any]:
@@ -136,6 +186,8 @@ class ImageParams:
     ref_images: list[str] = field(default_factory=list)
     # img2img: start from this picture instead of noise (-i), keeping 1 - strength of it
     init_image: str = ""
+    # inpainting mask (--mask): the white area is the part that gets redrawn
+    mask: str = ""
     strength: float = 0.75
     width: int = 512
     height: int = 512
@@ -149,6 +201,9 @@ class ImageParams:
     vae_tiling: bool = False
     threads: int = 0
     extra_args: str = ""
+    # sd-cli picks its encoder from the output file's suffix, so the format is
+    # carried here and applied when the output path is named
+    output_format: str = "png"
 
     @classmethod
     def from_dict(cls, data: dict) -> "ImageParams":
@@ -292,6 +347,8 @@ class ImageGenerator:
         if params.init_image:
             argv += ["-i", params.init_image,
                      "--strength", str(max(0.0, min(1.0, float(params.strength))))]
+        if params.mask:
+            argv += ["--mask", params.mask]
         # stable-diffusion.cpp has no --lora flag: a LoRA is named inside the
         # prompt as <lora:stem:weight> and looked up by stem in this directory.
         lora_dir = Path(self.cfg.sd_model_dir).expanduser() / "loras"
@@ -338,9 +395,19 @@ class ImageGenerator:
 
         lora_paths = [entry["path"] for entry in params.loras]
         for path in [params.checkpoint, params.diffusion_model, params.llm, params.vae,
-                     *lora_paths, *params.ref_images, params.init_image]:
+                     *lora_paths, *params.ref_images, params.init_image, params.mask]:
             if path and not Path(path).expanduser().is_file():
                 raise FileNotFoundError(path)
+
+        # sd-cli answers this with "LoRA has no diffusion or text-encoder
+        # targets", which is accurate and tells nobody what to do about it.
+        # Saying it here also saves loading the base model first to find out.
+        for path in lora_paths:
+            if not looks_like_lora(Path(path).expanduser()):
+                raise ValueError(
+                    f"{Path(path).name} is a model or text encoder, not a LoRA — "
+                    f"it has no adapter weights in it. Move it out of loras/ into "
+                    f"the component directory it belongs to.")
 
         # Weights are read into RAM before they reach the GPU, so a run started
         # with little left will take the machine down rather than fail politely.
@@ -357,7 +424,7 @@ class ImageGenerator:
         directory = self.output_dir()
         directory.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        output = directory / f"img-{stamp}-{params.seed}.png"
+        output = directory / f"img-{stamp}-{params.seed}.{output_suffix(params.output_format)}"
 
         job = ImageJob(params, output)
         self.jobs[job.id] = job

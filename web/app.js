@@ -20,7 +20,15 @@ const state = {
   maxPoints: 120,
 };
 
-const GPU_COLORS = ["#a371f7", "#f778ba", "#56d4dd", "#e3b341"];
+// Chart colours come from the stylesheet so the graphs follow the system's
+// light and dark setting with everything else; a canvas cannot inherit a CSS
+// variable, so each is read at paint time.
+function paint(name, fallback) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+const GPU_KEYS = ["--purple", "--red", "--teal", "--yellow"];
+const gpuColor = (i) => paint(GPU_KEYS[i % GPU_KEYS.length], "#a371f7");
 const LIVE = ["starting", "ready", "stopping"];
 
 /* --------------------------------------------------------------- helpers */
@@ -94,7 +102,7 @@ function drawSpark(canvas, values, color, max) {
   const y = (v) => height - (Math.min(v, ceiling) / ceiling) * (height - 2) - 1;
   const x = (i) => width - (values.length - 1 - i) * step;
 
-  ctx.strokeStyle = "#2a313c";
+  ctx.strokeStyle = paint("--separator-opaque", "#2a313c");
   ctx.lineWidth = 1;
   for (const frac of [0.25, 0.5, 0.75]) {
     ctx.beginPath();
@@ -157,7 +165,7 @@ function ensureGpuCards(gpus) {
 function renderGpus(gpus) {
   ensureGpuCards(gpus);
   gpus.forEach((gpu, i) => {
-    const color = GPU_COLORS[i % GPU_COLORS.length];
+    const color = gpuColor(i);
     const pct = memPercent(gpu);
     if (gpu.busy !== null && gpu.busy !== undefined) {
       push(`gpu${i}`, gpu.busy);
@@ -186,7 +194,7 @@ function renderMetrics(sample) {
 
   push("cpu", cpu.percent);
   $("#cpu-value").textContent = `${cpu.percent.toFixed(0)}%`;
-  drawSpark($('canvas[data-series="cpu"]'), state.series.cpu, "#58a6ff", 100);
+  drawSpark($('canvas[data-series="cpu"]'), state.series.cpu, paint("--accent", "#58a6ff"), 100);
   const cores = $("#cpu-cores");
   if (cores.children.length !== cpu.per_core.length) {
     cores.innerHTML = cpu.per_core.map(() => '<div class="core"></div>').join("");
@@ -202,7 +210,7 @@ function renderMetrics(sample) {
   push("mem", mem.percent);
   $("#mem-value").textContent = `${mem.percent.toFixed(0)}%`;
   $("#mem-bar").style.width = `${mem.percent}%`;
-  drawSpark($('canvas[data-series="mem"]'), state.series.mem, "#3fb950", 100);
+  drawSpark($('canvas[data-series="mem"]'), state.series.mem, paint("--green", "#3fb950"), 100);
   $("#mem-extra").textContent =
     `${bytes(mem.used)} / ${bytes(mem.total)} · ${bytes(mem.available)} free` +
     (mem.swap_total ? ` · swap ${bytes(mem.swap_used)}` : "");
@@ -213,14 +221,14 @@ function renderMetrics(sample) {
   if (totals.count) {
     push("proc", totals.cpu_percent);
     $("#proc-value").textContent = `${totals.cpu_percent.toFixed(0)}%`;
-    drawSpark($('canvas[data-series="proc"]'), state.series.proc, "#d29922", null);
+    drawSpark($('canvas[data-series="proc"]'), state.series.proc, paint("--orange", "#d29922"), null);
     $("#proc-extra").textContent =
       `${totals.count} process${totals.count === 1 ? "" : "es"} · RSS ${bytes(totals.rss)} · ${totals.threads} threads`;
   } else {
     $("#proc-value").textContent = "—";
     $("#proc-extra").textContent = "nothing running";
     state.series.proc = [];
-    drawSpark($('canvas[data-series="proc"]'), [], "#d29922", null);
+    drawSpark($('canvas[data-series="proc"]'), [], paint("--orange", "#d29922"), null);
   }
 }
 
@@ -856,6 +864,11 @@ async function loadSettings() {
   $("#s-sd-dir").value = config.sd_model_dir || "";
   $("#s-img-out").value = config.image_output_dir || "";
   $("#s-download-note").textContent = `Downloads are saved to the first directory that is not a cache: ${state.info?.download_dir || "—"}`;
+  // never put the token back in the field — only say whether one is held
+  $("#s-hf-token").value = "";
+  $("#s-hf-token").placeholder = config.has_hf_token ? "stored on the host" : "hf_…";
+  $("#s-hf-token").dataset.dirty = "";
+  renderPresets(config);
 
   const d = config.defaults || {};
   $("#s-ngl").value = d.n_gpu_layers;
@@ -879,6 +892,7 @@ async function saveSettings() {
         sd_model_dir: $("#s-sd-dir").value.trim(),
         image_output_dir: $("#s-img-out").value.trim(),
         history_size: +$("#s-history").value,
+        ...($("#s-hf-token").dataset.dirty ? { hf_token: $("#s-hf-token").value.trim() } : {}),
         log_buffer_lines: +$("#s-logbuf").value,
         defaults: {
           ...(state.settings.config.defaults || {}),
@@ -1555,7 +1569,8 @@ $$(".tab").forEach((tab) => {
 
 /* ------------------------------------------------------------------ images */
 
-const imgState = { refs: [], config: null, job: null, shown: null, gallerySig: null };
+const imgState = { refs: [], config: null, job: null, shown: null, gallerySig: null,
+                   loraTimer: null, loraJob: null };
 
 function imgOption(entry, selected) {
   const mb = entry.size > 0 ? ` (${(entry.size / 1e9).toFixed(2)} GB)` : "";
@@ -1580,20 +1595,389 @@ function fillComponents(config) {
 }
 
 function renderLoras(entries, chosen) {
-  const box = $("#img-loras");
-  box.hidden = !entries.length;      // nothing to show until a LoRA is installed
-  if (!entries.length) return;
+  // The section stays on screen with nothing installed, because the upload
+  // button lives in it: hiding it would hide the only way to add the first one.
+  $("#img-lora-empty").hidden = entries.length > 0;
   const picked = new Map((chosen || []).map((l) => [l.path, l.weight ?? 1]));
-  $("#img-lora-list").innerHTML = entries.map((e) => `
-    <label class="img-lora">
+  // A model or text encoder dropped in loras/ looks like every other entry
+  // here, and applying it fails only once the base model is loaded. The ones
+  // with no adapter weights in them are shown, and not offered.
+  $("#img-lora-list").innerHTML = entries.map((e) => {
+    const bad = e.is_lora === false;
+    return `
+    <label class="img-lora${bad ? " img-lora-off" : ""}">
       <input type="checkbox" class="img-lora-on" value="${escapeHtml(e.path)}"
-             ${picked.has(e.path) ? "checked" : ""}>
+             ${picked.has(e.path) && !bad ? "checked" : ""} ${bad ? "disabled" : ""}>
       <span class="img-lora-name">${escapeHtml(e.name)}</span>
-      <input type="number" class="input img-lora-weight" step="0.05" min="-4" max="4"
-             value="${picked.get(e.path) ?? 1}" title="strength">
-      <span class="dim tiny">${(e.size / 1e9).toFixed(2)} GB</span>
-    </label>`).join("");
+      ${bad ? '<span class="tiny lora-bad">not a LoRA — a model or encoder</span>'
+            : `<input type="number" class="input img-lora-weight" step="0.05" min="-4" max="4"
+             value="${picked.get(e.path) ?? 1}" title="strength">`}
+      <span class="dim tiny">${weightSize(e.size)}</span>
+      <button type="button" class="btn small ghost img-lora-del"
+              data-name="${escapeHtml(e.name)}" title="Delete this file">&times;</button>
+    </label>`;
+  }).join("");
 }
+
+// LoRAs run from tens of megabytes to a gigabyte, so one unit reads badly for
+// both ends: a 92 MB adapter shown as 0.09 GB tells the eye nothing.
+function weightSize(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${Math.round(bytes / 1e6)} MB`;
+}
+
+function installKind() {
+  return $("#img-get-kind").value || "loras";
+}
+
+async function refreshLoraList() {
+  const config = await api("/api/images/config");
+  imgState.config = config;
+  // The destination can be any component folder, so a fetch may have added a
+  // text encoder or a VAE: refill those too, keeping what is selected now
+  // rather than snapping every dropdown back to the saved preset.
+  const keep = { "#img-diffusion": null, "#img-llm": null, "#img-vae": null };
+  for (const sel of Object.keys(keep)) keep[sel] = $(sel).value;
+  const components = config.components || {};
+  for (const [sel, key] of [["#img-diffusion", "diffusion_models"],
+                            ["#img-llm", "text_encoders"], ["#img-vae", "vae"]]) {
+    const entries = components[key] || [];
+    if (!entries.length) continue;
+    const blank = key === "diffusion_models" ? "" : `<option value="">— none —</option>`;
+    $(sel).innerHTML = blank + entries.map((e) => imgOption(e, keep[sel])).join("");
+  }
+  renderLoras(components.loras || [], lorasFromForm());
+}
+
+async function searchComponents(query) {
+  loraNote(`Searching Hugging Face for “${query}”…`, "dim");
+  let found;
+  try {
+    found = await api(`/api/images/component/search?q=${encodeURIComponent(query)}`
+                      + `&kind=${encodeURIComponent(installKind())}`);
+  } catch (err) {
+    return loraNote(err.message, "lora-bad");
+  }
+  const hits = found.results || [];
+  if (!hits.length) {
+    return loraNote(`Nothing on Hugging Face matches “${query}” for ` +
+                    `${installKind()}/. Try other words, or paste a link.`, "lora-bad");
+  }
+  const pick = $("#img-lora-pick");
+  pick.innerHTML = `<p class="dim tiny">${hits.length} repo${hits.length > 1 ? "s" : ""} ` +
+    `for “${escapeHtml(query)}” — pick one to see the files in it:</p>` +
+    hits.map((r) => `
+      <button type="button" class="btn small ghost img-lora-one" data-repo="${escapeHtml(r.id)}"
+              data-path="">${escapeHtml(r.id)} · ${downloadCount(r.downloads)}</button>`).join("");
+  pick.hidden = false;
+  $("#img-lora-status").hidden = true;
+}
+
+// Download counts are the only ranking signal shown, so they need to stay
+// readable at both ends: 5 downloads and 13 million.
+function downloadCount(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M ↓`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}k ↓`;
+  return `${n || 0} ↓`;
+}
+
+function loraNote(text, kind) {
+  const note = $("#img-lora-status");
+  note.hidden = false;
+  note.className = `tiny ${kind}`;
+  note.textContent = text;
+}
+
+async function resolveLoraUrl() {
+  const url = $("#img-lora-url").value.trim();
+  if (!url) return;
+  const pick = $("#img-lora-pick");
+  pick.hidden = true;
+  pick.innerHTML = "";
+  // A link or an owner/name always has a slash in it; anything else is a name
+  // to look up, so the box takes both and the user picks neither.
+  if (!url.includes("/")) return searchComponents(url);
+  loraNote("Looking it up…", "dim");
+  let found;
+  try {
+    found = await api(`/api/images/component/resolve?url=${encodeURIComponent(url)}`
+                      + `&kind=${encodeURIComponent(installKind())}`);
+  } catch (err) {
+    return loraNote(err.message, "lora-bad");
+  }
+  if (found.gated) {
+    return loraNote(`${found.repo} is gated: accept its licence on Hugging Face, then` +
+                    ` put a read token in Settings. Its file list is public, the files are not.`,
+                    "lora-bad");
+  }
+  if (found.files.length === 1) return startLoraFetch(found.repo, found.files[0].path);
+  // Several candidates: the size is what tells them apart, and it is also what
+  // stops a base model being installed as a LoRA by mistake.
+  pick.hidden = false;
+  pick.innerHTML =
+    `<p class="dim tiny">${escapeHtml(found.repo)} holds ${found.files.length} weight files:</p>` +
+    found.files.map((f) => `
+      <button type="button" class="btn small ghost img-lora-one" data-repo="${escapeHtml(found.repo)}"
+              data-path="${escapeHtml(f.path)}" ${f.installed ? "disabled" : ""}>
+        ${escapeHtml(f.name)} · ${weightSize(f.size)}${f.installed ? " · installed" : ""}
+      </button>`).join("");
+  $("#img-lora-status").hidden = true;
+}
+
+async function startLoraFetch(repo, path) {
+  $("#img-lora-pick").hidden = true;
+  loraNote(`Fetching ${path.split("/").pop()}…`, "dim");
+  let job;
+  try {
+    job = await api("/api/images/component/fetch", {
+      method: "POST",
+      body: JSON.stringify({ repo, path, kind: installKind() }),
+    });
+  } catch (err) {
+    return loraNote(err.message, "lora-bad");
+  }
+  imgState.loraJob = job.id;            // what the Stop button cancels
+  $("#img-lora-stop").hidden = false;
+  clearInterval(imgState.loraTimer);
+  imgState.loraTimer = setInterval(pollLoraDownload, 1000);
+}
+
+async function pollLoraDownload() {
+  let state;
+  try {
+    state = await api(`/api/images/component/downloads?kind=${encodeURIComponent(installKind())}`);
+  } catch {
+    return;            // a blip in the poll is not worth tearing the fetch down
+  }
+  const job = (state.downloads || [])[0];
+  if (!job) return;
+  if (job.status === "queued" || job.status === "downloading") {
+    loraNote(`${job.name} — ${weightSize(job.downloaded)} of ${weightSize(job.total)}` +
+             ` (${job.percent}%)`, "dim");
+    return;
+  }
+  clearInterval(imgState.loraTimer);
+  imgState.loraJob = null;
+  $("#img-lora-stop").hidden = true;
+  if (job.status !== "done") {
+    return loraNote(`${job.name}: ${job.error || job.status}`, "lora-bad");
+  }
+  loraNote(`${job.name} installed into ${installKind()}/.`, "lora-ok");
+  $("#img-lora-url").value = "";
+  await refreshLoraList();
+}
+
+// Deleting a component the panel is currently using: the dropdown keeps the
+// full path, which is also what names the file to the endpoint.
+$$(".img-del").forEach((button) => {
+  button.onclick = async () => {
+    const select = $(`#${button.dataset.for}`);
+    const path = select.value;
+    if (!path) return loraNote("Nothing selected in that list.", "lora-bad");
+    const name = path.split("/").pop();
+    if (!confirm(`Delete ${name} from ${button.dataset.kind}/?\n\n` +
+                 `The file is removed from the host. This cannot be undone.`)) return;
+    try {
+      await api("/api/images/component/delete", {
+        method: "POST",
+        body: JSON.stringify({ name, kind: button.dataset.kind }),
+      });
+      await refreshLoraList();
+      loraNote(`${name} deleted.`, "lora-ok");
+    } catch (err) {
+      loraNote(err.message, "lora-bad");
+    }
+  };
+});
+
+// ---- stop a download that is already running --------------------------
+$("#img-lora-stop").onclick = async () => {
+  const id = imgState.loraJob;
+  if (!id) return;
+  try {
+    await api("/api/images/component/cancel", { method: "POST", body: JSON.stringify({ id }) });
+  } catch (err) {
+    return loraNote(err.message, "lora-bad");
+  }
+  clearInterval(imgState.loraTimer);
+  imgState.loraJob = null;
+  $("#img-lora-stop").hidden = true;
+  loraNote("Download stopped.", "dim");
+  refreshLoraList();
+};
+
+/* ------------------------------------------------------- API presets */
+
+// The note under the Generate row doubles as the status line for saving a
+// preset; it is reset by the next status tick, which is what we want.
+function imgNote(text) { $("#img-note").textContent = text; }
+
+function presetNote(text, kind) {
+  const note = $("#preset-status");
+  note.hidden = false;
+  note.className = `tiny ${kind}`;
+  note.textContent = text;
+}
+
+function renderPresets(config) {
+  const presets = config.api_presets || {};
+  const chosen = config.api_default_preset || "";
+  const names = Object.keys(presets).sort();
+  $("#preset-empty").hidden = names.length > 0;
+  // The radio column needs saying out loud: on its own it is two unlabelled
+  // circles, and the word "default" on the chosen row reads as a status badge
+  // rather than as the control that sets it.
+  const head = names.length
+    ? `<p class="preset-head dim tiny">Tick one to make it the default:</p>` : "";
+  $("#preset-list").innerHTML = head + names.map((name) => {
+    const p = presets[name];
+    const model = (p.model || "—").split("/").pop();
+    const size = p.width && p.height ? `${p.width}×${p.height}` : "";
+    const bits = [model, size, p.steps ? `${p.steps} steps` : ""].filter(Boolean);
+    const is = name === chosen;
+    return `
+    <div class="preset-row${is ? " preset-is-default" : ""}">
+      <label class="preset-choose">
+        <input type="radio" name="preset-default" value="${escapeHtml(name)}"
+               ${is ? "checked" : ""}>
+        <span>
+          <span class="preset-name">${escapeHtml(name)}</span>
+          ${is ? '<span class="preset-default">default</span>' : ""}
+          <br>
+          <span class="preset-sub">${escapeHtml(bits.join(" · "))}</span>
+        </span>
+      </label>
+      <button type="button" class="btn small ghost preset-del" data-name="${escapeHtml(name)}"
+              aria-label="Delete the preset ${escapeHtml(name)}">&times;</button>
+    </div>`;
+  }).join("");
+}
+
+async function savePresets(presets, chosen, said) {
+  try {
+    const config = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ api_presets: presets, api_default_preset: chosen }),
+    });
+    state.settings.config = config;
+    state.info.config = config;
+    renderPresets(config);
+    presetNote(said, "lora-ok");
+  } catch (err) {
+    presetNote(err.message, "lora-bad");
+  }
+}
+
+$("#preset-list").onclick = async (event) => {
+  const config = state.settings?.config || {};
+  const presets = { ...(config.api_presets || {}) };
+  const kill = event.target.closest(".preset-del");
+  if (kill) {
+    const name = kill.dataset.name;
+    if (!confirm(`Delete the preset ${name}?\n\nCallers naming it will fall back ` +
+                 `to the default. No files are removed.`)) return;
+    delete presets[name];
+    const chosen = config.api_default_preset === name ? "" : config.api_default_preset;
+    return savePresets(presets, chosen, `${name} deleted.`);
+  }
+  const radio = event.target.closest('input[name="preset-default"]');
+  if (radio) await savePresets(presets, radio.value, `${radio.value} is the default.`);
+};
+
+// The Images form is where a setup is actually tuned, so that is where it is
+// captured: retyping twenty fields into Settings would be the real work.
+$("#img-save-preset").onclick = async () => {
+  const chosenModel = $("#img-diffusion").value;
+  if (!chosenModel) return imgNote("Pick a diffusion model first.");
+  const suggestion = chosenModel.split("/").pop().replace(/\.[^.]+$/, "");
+  const name = (prompt("Name this preset — API callers put it in `model`:",
+                       suggestion) || "").trim();
+  if (!name) return;
+  const form = imageParamsFromForm();
+  const preset = {
+    model: chosenModel, llm: form.llm, vae: form.vae,
+    width: form.width, height: form.height, steps: form.steps,
+    cfg_scale: form.cfg_scale, sampling_method: form.sampling_method,
+    scheduler: form.scheduler, offload_to_cpu: form.offload_to_cpu,
+    vae_tiling: form.vae_tiling, extra_args: form.extra_args,
+    loras: form.loras,
+  };
+  const config = state.settings?.config || state.info?.config || {};
+  const presets = { ...(config.api_presets || {}), [name]: preset };
+  const chosen = config.api_default_preset || name;   // the first one becomes default
+  try {
+    const saved = await api("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ api_presets: presets, api_default_preset: chosen }),
+    });
+    state.settings = state.settings || {};
+    state.settings.config = saved;
+    if (state.info) state.info.config = saved;
+    imgNote(`Saved as “${name}” — callers can ask for it by that name.`);
+  } catch (err) {
+    imgNote(err.message);
+  }
+};
+
+$("#s-hf-token").oninput = (event) => { event.target.dataset.dirty = "1"; };
+
+$("#img-lora-list").onclick = async (event) => {
+  const button = event.target.closest(".img-lora-del");
+  if (!button) return;
+  // inside a <label>, so a click would otherwise toggle the checkbox too
+  event.preventDefault();
+  const name = button.dataset.name;
+  if (!confirm(`Delete ${name} from loras/?\n\nThe file is removed from the host. ` +
+               `This cannot be undone.`)) return;
+  try {
+    await api("/api/images/component/delete",
+                { method: "POST", body: JSON.stringify({ name, kind: "loras" }) });
+    await refreshLoraList();
+    loraNote(`${name} deleted.`, "lora-ok");
+  } catch (err) {
+    loraNote(err.message, "lora-bad");
+  }
+};
+
+$("#img-lora-fetch").onclick = resolveLoraUrl;
+$("#img-lora-url").onkeydown = (event) => {
+  if (event.key === "Enter") { event.preventDefault(); resolveLoraUrl(); }
+};
+$("#img-lora-pick").onclick = (event) => {
+  const button = event.target.closest(".img-lora-one");
+  if (!button) return;
+  // a search hit names a repo and no file yet: show what is in it first
+  if (!button.dataset.path) {
+    $("#img-lora-url").value = button.dataset.repo;
+    return resolveLoraUrl();
+  }
+  startLoraFetch(button.dataset.repo, button.dataset.path);
+};
+
+$("#img-lora-input").onchange = async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";           // so picking the same file again still fires
+  if (!file) return;
+  const note = $("#img-lora-status");
+  note.hidden = false;
+  note.className = "tiny dim";
+  note.textContent = `Uploading ${file.name} (${weightSize(file.size)})…`;
+  try {
+    // sent as raw bytes: a data URL would hold the whole adapter, a third
+    // larger again, in the browser's memory before any of it left
+    await api(`/api/images/component/upload?name=${encodeURIComponent(file.name)}`
+              + `&kind=${encodeURIComponent(installKind())}`, {
+      method: "POST",
+      body: file,
+      headers: { "content-type": "application/octet-stream" },
+    });
+    note.className = "tiny lora-ok";
+    note.textContent = `${file.name} installed.`;
+    await refreshLoraList();
+  } catch (err) {
+    note.className = "tiny lora-bad";
+    note.textContent = `Could not install ${file.name}: ${err.message}`;
+  }
+};
 
 function lorasFromForm() {
   return [...document.querySelectorAll(".img-lora")]
@@ -1839,11 +2223,12 @@ $("#img-cancel").onclick = async () => {
 
 $("#img-refresh").onclick = () => refreshImageJobs();
 window.addEventListener("resize", () => {
-  const colors = { cpu: "#58a6ff", mem: "#3fb950", proc: "#d29922" };
+  const colors = { cpu: paint("--accent", "#58a6ff"), mem: paint("--green", "#3fb950"),
+                   proc: paint("--orange", "#d29922") };
   $$("canvas.spark").forEach((canvas) => {
     const key = canvas.dataset.series;
     const gpuIndex = key.startsWith("gpu") ? +key.slice(3) : null;
-    const color = gpuIndex === null ? colors[key] : GPU_COLORS[gpuIndex % GPU_COLORS.length];
+    const color = gpuIndex === null ? colors[key] : gpuColor(gpuIndex);
     drawSpark(canvas, state.series[key] || [], color, key === "proc" ? null : 100);
   });
 });

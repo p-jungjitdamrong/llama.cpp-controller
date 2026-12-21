@@ -9,6 +9,88 @@ an existing `config.json` is called out under **Changed**.
 
 ## [Unreleased]
 
+### Added
+- `GET /v1/models`, listing the names `model` accepts on the image endpoints.
+  `sd-server` answered this with a single fixed entry because it holds one model
+  at a time; the panel chooses per request, so it lists what is installed.
+- `mask` on `POST /v1/images/edits`, OpenAI's inpainting input, as a multipart
+  file or base64. A masked edit runs as img2img from the first picture, because
+  `sd-cli`'s `--mask` only has meaning beside `-i`.
+- Searching Hugging Face by name from the Images tab, so a link is no longer
+  the only way in: a word with no slash in it is treated as a search, anything
+  with one as a repo or a link. A search for a LoRA looks only at repos tagged
+  as adapters, which is why "flux klein" finds adapters when the destination is
+  `loras/` and the model itself when it is `diffusion_models/`.
+- Installing any component from the Images tab, not only LoRAs: a folder
+  picker beside the link box sends the file to `text_encoders/`, `vae/`,
+  `diffusion_models/`, `checkpoints/` or `loras/`, and the dropdowns pick it
+  up without a reload, keeping whatever is selected. Paste a Hugging Face link — the page,
+  `blob` or `resolve` form, or a bare `owner/name` — and the controller fetches
+  the adapter itself, resumable and with progress, straight into `loras/`. A
+  repo holding several weight files offers them with their sizes, which is also
+  what keeps a multi-gigabyte base model from being installed as an adapter.
+- A Hugging Face token in Settings, for gated repos. These list their files to
+  anyone and refuse the download itself with a 401, so the panel now says a repo
+  is gated before the download rather than after it fails, and a refusal reads
+  as a sentence instead of an HTTP error. The token also reaches the model
+  downloads in the Download tab, which hit the same wall.
+- A delete button on each adapter in the Images tab, which also drops the file
+  from any preset still naming it — a stale path would otherwise stop the next
+  generation with a missing-file error pointing at something no longer listed.
+- An upload button beside it, for a file already on disk. It is streamed as raw
+  bytes rather than a data URL: base64 would hold a 370 MB adapter, a third
+  larger again, in the browser before any of it left.
+- `api_presets` and `api_default_preset` in `config.json`: named setups an API
+  caller selects through `model`, and the one used when it names nothing
+  installed. The caller's own fields still win.
+- `output_format` on both image endpoints: `png` (the default), `jpg` or `webp`.
+  An unknown format is refused rather than quietly written as a PNG, and the
+  chosen format is echoed in the response.
+
+- API presets are managed from Settings now, and saved from the Images tab with
+  **Save as API preset** — the form is where a setup is actually tuned, so
+  retyping twenty fields into Settings would have been the real work. Editing
+  `config.json` by hand meant stopping the controller first, because it holds
+  the config in memory and writes the whole file back on the next save.
+- A delete button beside each component dropdown, not only in the LoRA list,
+  and a **Stop download** button for a fetch that is already running.
+
+### Changed
+
+- The interface follows Apple's Human Interface Guidelines, in two layouts
+  chosen by viewport width rather than by device: macOS-like above 900px,
+  iOS-like below it, where the tab strip becomes a bottom tab bar and hit
+  targets grow from 28 to 44px (`accessibility.md › Mobility`).
+- Light and dark both follow the system setting. There is deliberately no
+  in-app theme switch (`dark-mode.md › Best practices`), so the dashboard
+  matches whatever the machine is already set to. Every text pair was computed
+  against the surface it actually sits on and clears 4.5:1 in both schemes —
+  28 pairs, including the chart colours, which now come from the stylesheet
+  instead of being hard-coded for a dark background.
+- Translucency is confined to the navigation layer, the toolbar and the tab
+  bar, and never sits behind body text (`materials.md › Liquid Glass`). It
+  falls back to an opaque surface where the blur is unavailable or where the
+  reader asked for reduced transparency.
+- Reduced motion, reduced transparency and increased contrast are all honoured,
+  keyboard focus is visible everywhere, and every icon-only control carries an
+  accessible name.
+
+### Fixed
+
+- The full-size image view used `--bg-card` and `--fg`, neither of which was
+  ever declared, so it fell back to the browser's own colours.
+
+- A model or text encoder sitting in `loras/` is now shown as unusable and
+  refused up front. Applying one used to reach sd-cli and come back as "LoRA
+  has no diffusion or text-encoder targets" — true, and no help. The two are
+  told apart by their tensor names: an adapter carries `lora_A`/`lora_B` or
+  `lora_down`/`lora_up` weights, a model carries none.
+- An image request naming a model took its text encoder and VAE from the panel's
+  last run, so asking the API for Klein 9B ran it with the 4B's Qwen3 4B
+  encoder — a picture that quietly ignored most of the prompt rather than an
+  error. Settings now come from that model's own preset, or are guessed from
+  the installed files.
+
 ## [0.5.0] — 2026-12-21
 
 ### Added

@@ -90,12 +90,27 @@ class Config:
     image_presets: dict[str, dict] = field(default_factory=dict)
     # the components picked last, restored into the UI on reload
     image_last: dict = field(default_factory=dict)
+    # name -> ImageParams fields, for API callers. A client that can only send a
+    # prompt names one of these in `model` and gets that whole setup; anything
+    # it does send still wins. Hand-written in config.json — the panel's own
+    # presets are per model and are kept in image_presets above.
+    api_presets: dict[str, dict] = field(default_factory=dict)
+    # the api_presets entry used when a caller names nothing, or names something
+    # that is not installed. Without it such a request falls back to whatever the
+    # panel ran last, which an API caller can neither see nor rely on.
+    api_default_preset: str = ""
+    # a Hugging Face read token. Gated repos list their files to anyone but
+    # refuse the download itself with a 401, so without one those models can be
+    # browsed and not fetched.
+    hf_token: str = ""
 
     def public_dict(self) -> dict:
         """Config as the dashboard may see it — never the token itself."""
         data = self.to_dict()
         data["auth_token"] = ""
         data["has_token"] = bool(self.auth_token)
+        data["hf_token"] = ""
+        data["has_hf_token"] = bool(self.hf_token)
         return data
 
     @property
