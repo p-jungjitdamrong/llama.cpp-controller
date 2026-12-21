@@ -26,6 +26,11 @@ an existing `config.json` is called out under **Changed**.
 - A generation is refused with `507` when the weights would not fit in the RAM
   that is left, instead of taking the machine into swap. On a 13 GB box a 4B
   diffusion model and its text encoder do not share well with a loaded LLM.
+- LoRAs: tick the adapters to apply and set each one's strength. They are
+  appended to the prompt as `<lora:name:weight>` with `--lora-model-dir`
+  pointing at `loras/`, which is how stable-diffusion.cpp takes them — there is
+  no `--lora` flag. The directory is passed whenever it exists, so a prompt that
+  spells the tag out by hand works too.
 
 ### Fixed
 - The browser no longer serves yesterday's dashboard after an upgrade. The panel

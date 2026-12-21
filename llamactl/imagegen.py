@@ -12,7 +12,7 @@ directory prepared by following them is picked up without configuration:
       diffusion_models/  the transformer      (--diffusion-model)
       text_encoders/     the prompt encoder   (--llm)
       vae/               the decoder          (--vae)
-      loras/             optional adapters    (--lora)
+      loras/             optional adapters    (<lora:name:weight>)
 """
 
 # SPDX-License-Identifier: Apache-2.0
@@ -30,12 +30,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-# what each component directory is called, and which flag carries it
+# what each component directory is called, and how sd-cli is told about it
 COMPONENTS = {
     "diffusion_models": "--diffusion-model",
     "text_encoders": "--llm",
     "vae": "--vae",
-    "loras": "--lora",
+    "loras": "<lora:name:weight> in the prompt",  # not a flag — see build_argv
     "checkpoints": "-m",
 }
 WEIGHT_SUFFIXES = (".gguf", ".safetensors", ".ckpt", ".pt", ".sft")
@@ -89,6 +89,34 @@ def discover(model_dir: str) -> dict[str, list[dict[str, Any]]]:
     return found
 
 
+def normalise_lora(entry: Any) -> dict[str, Any]:
+    """One LoRA as {path, weight}, from either that shape or a bare path."""
+    if isinstance(entry, dict):
+        path, weight = str(entry.get("path", "")), entry.get("weight", 1.0)
+    else:
+        path, weight = str(entry), 1.0
+    try:
+        weight = float(weight)
+    except (TypeError, ValueError):
+        weight = 1.0
+    return {"path": path, "weight": round(max(-4.0, min(4.0, weight)), 3)}
+
+
+def lora_suffix(loras: list[dict[str, Any]]) -> str:
+    """The `<lora:stem:weight>` tags that go on the end of the prompt."""
+    tags = []
+    for entry in loras:
+        stem = Path(entry["path"]).stem
+        if not stem:
+            continue
+        if any(ch in stem for ch in "<>:"):
+            # the tag has no escape for these, so a file named with one would
+            # be silently mis-parsed into a different LoRA or none at all
+            raise ValueError(f"rename {stem!r}: a LoRA filename cannot contain < > or :")
+        tags.append(f"<lora:{stem}:{entry['weight']:g}>")
+    return "".join(tags)
+
+
 @dataclass
 class ImageParams:
     """Everything the panel can set for one generation."""
@@ -96,7 +124,8 @@ class ImageParams:
     diffusion_model: str = ""
     llm: str = ""
     vae: str = ""
-    loras: list[str] = field(default_factory=list)
+    # [{"path": ..., "weight": 1.0}] — a LoRA is useless without its strength
+    loras: list[dict[str, Any]] = field(default_factory=list)
     prompt: str = "a lovely cat"
     negative_prompt: str = ""
     # reference images for an edit — FLUX.2 Klein takes one or more with -r
@@ -121,6 +150,7 @@ class ImageParams:
         for key in ("loras", "ref_images"):
             if key in clean and not isinstance(clean[key], list):
                 clean[key] = [clean[key]] if clean[key] else []
+        clean["loras"] = [normalise_lora(entry) for entry in clean.get("loras", [])]
         return cls(**clean)
 
 
@@ -248,12 +278,17 @@ class ImageGenerator:
             argv += ["--llm", params.llm]
         if params.vae:
             argv += ["--vae", params.vae]
-        for lora in params.loras:
-            argv += ["--lora", lora]
         for ref in params.ref_images:
             argv += ["-r", ref]
+        # stable-diffusion.cpp has no --lora flag: a LoRA is named inside the
+        # prompt as <lora:stem:weight> and looked up by stem in this directory.
+        lora_dir = Path(self.cfg.sd_model_dir).expanduser() / "loras"
+        if lora_dir.is_dir():
+            # passed whenever the directory exists, so a prompt that spells the
+            # syntax out by hand works too — the API has nowhere else to put it
+            argv += ["--lora-model-dir", str(lora_dir)]
         argv += [
-            "-p", params.prompt,
+            "-p", params.prompt + lora_suffix(params.loras),
             "-W", str(params.width),
             "-H", str(params.height),
             "--steps", str(params.steps),
@@ -289,15 +324,19 @@ class ImageGenerator:
         if not queue and self.current() is not None:
             raise RuntimeError("a generation is already running")
 
+        lora_paths = [entry["path"] for entry in params.loras]
         for path in [params.diffusion_model, params.llm, params.vae,
-                     *params.loras, *params.ref_images]:
+                     *lora_paths, *params.ref_images]:
             if path and not Path(path).expanduser().is_file():
                 raise FileNotFoundError(path)
 
         # Weights are read into RAM before they reach the GPU, so a run started
         # with little left will take the machine down rather than fail politely.
+        # merging a LoRA stages a second copy of the weights it touches, so the
+        # adapters are counted in as well rather than treated as free
         needed = sum(Path(p).expanduser().stat().st_size for p in
-                     (params.diffusion_model, params.llm, params.vae) if p) // (1 << 20)
+                     (params.diffusion_model, params.llm, params.vae, *lora_paths)
+                     if p) // (1 << 20)
         if available_mb() < needed + 1024:
             raise MemoryError(
                 f"needs about {needed + 1024} MB with headroom, "

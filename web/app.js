@@ -960,6 +960,7 @@ const FIELD_HELP = {
   "img-offload": "Keep the weights in RAM and stream each part to the GPU as it is needed. On a shared-memory GPU this is usually faster overall, not slower: it leaves room for the decoder at the end instead of making it fight the weights for the same memory.",
   "img-tiling": "Decode the picture in tiles so the last step needs far less memory. Slower when you do not need it; the way to rescue a large image that dies at the end.",
   "img-extra": "Any other sd-cli flag, passed through as typed. Example: --attn-type flash",
+  "img-lora-list": "Each ticked LoRA is appended to the prompt as <lora:name:weight>, which is how stable-diffusion.cpp takes them — there is no flag for it. Merging one costs extra memory and a little time on the first step.",
 };
 
 function applyFieldHelp(show) {
@@ -1575,6 +1576,32 @@ function fillComponents(config) {
     $(sel).innerHTML = blank + entries.map((e) => imgOption(e, chosen)).join("");
     if (!entries.length) $(sel).innerHTML = `<option value="">nothing in ${key}/</option>`;
   }
+  renderLoras(components.loras || [], last.loras || []);
+}
+
+function renderLoras(entries, chosen) {
+  const box = $("#img-loras");
+  box.hidden = !entries.length;      // nothing to show until a LoRA is installed
+  if (!entries.length) return;
+  const picked = new Map((chosen || []).map((l) => [l.path, l.weight ?? 1]));
+  $("#img-lora-list").innerHTML = entries.map((e) => `
+    <label class="img-lora">
+      <input type="checkbox" class="img-lora-on" value="${escapeHtml(e.path)}"
+             ${picked.has(e.path) ? "checked" : ""}>
+      <span class="img-lora-name">${escapeHtml(e.name)}</span>
+      <input type="number" class="input img-lora-weight" step="0.05" min="-4" max="4"
+             value="${picked.get(e.path) ?? 1}" title="strength">
+      <span class="dim tiny">${(e.size / 1e9).toFixed(2)} GB</span>
+    </label>`).join("");
+}
+
+function lorasFromForm() {
+  return [...document.querySelectorAll(".img-lora")]
+    .filter((row) => row.querySelector(".img-lora-on").checked)
+    .map((row) => ({
+      path: row.querySelector(".img-lora-on").value,
+      weight: +row.querySelector(".img-lora-weight").value || 0,
+    }));
 }
 
 function applyImageParams(p) {
@@ -1590,6 +1617,9 @@ function applyImageParams(p) {
   $("#img-offload").checked = p.offload_to_cpu !== false;
   $("#img-tiling").checked = !!p.vae_tiling;
   $("#img-extra").value = p.extra_args || "";
+  if (imgState.config) {
+    renderLoras(imgState.config.components?.loras || [], p.loras || []);
+  }
 }
 
 async function loadImages() {
@@ -1664,6 +1694,7 @@ function imageParamsFromForm() {
     vae: $("#img-vae").value,
     prompt: $("#img-prompt").value,
     ref_images: imgState.refs.map((r) => r.path),
+    loras: lorasFromForm(),
     width: +$("#img-width").value,
     height: +$("#img-height").value,
     steps: +$("#img-steps").value,

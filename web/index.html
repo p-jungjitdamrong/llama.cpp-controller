@@ -217,6 +217,16 @@
               <div id="img-ref-list" class="img-ref-list"></div>
             </div>
 
+            <div id="img-loras" class="img-refs" hidden>
+              <div class="img-refs-head"><strong>LoRAs</strong></div>
+              <p class="dim tiny">Small adapters that bend the model toward a style or a
+                subject. Tick the ones to apply and set how hard each one pulls: 1.0 is
+                the strength it was trained at, lower is subtler, and a negative weight
+                pushes the other way. They have to match the base model — a LoRA built
+                for SDXL does nothing to FLUX.</p>
+              <div id="img-lora-list" class="img-lora-list"></div>
+            </div>
+
             <div class="params img-row">
               <label>Steps <input id="img-steps" class="input" type="number" min="1" max="60" value="3"></label>
               <label>Width <input id="img-width" class="input" type="number" min="128" max="2048" step="64" value="512"></label>
