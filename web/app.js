@@ -955,6 +955,8 @@ const FIELD_HELP = {
   "p-parallel": "How many conversations can be served at once. It divides the context rather than multiplying it: 4096 context across 4 slots leaves each slot 1024 tokens.",
   "p-batch": "How many prompt tokens are read at a time. This affects how fast the model reads your input, not how fast it answers. 0 uses the default.",
   "p-fa": "A faster attention implementation that also saves memory on long contexts. Leave it on auto and llama.cpp will use it where the backend supports it.",
+  "p-ctk": "Stores the keys smaller than f16, which is how a long context is made to fit: the KV cache is the part that grows with the context, the weights are not. q8_0 roughly halves it and is the safe choice. Below q8_0 the recall of what is far back in the context starts to go.",
+  "p-ctv": "The same for the values. Quantising V needs flash attention — set it to on rather than auto if you change this, because a backend that quietly declines leaves you on f16 and the memory you were counting on will not be there.",
   "p-mlock": "Pin the weights in RAM so the system can never swap them out. Only worth it on a machine that has swap and stutters without it.",
   "p-nommap": "Read the whole file into RAM instead of memory-mapping it. Slower to start, but no page-fault pauses later.",
   "p-jinja": "Format messages with the chat template stored inside the model file. Keep this on — chat formatting and tool calling both depend on it.",
@@ -1023,6 +1025,8 @@ function getParams() {
     parallel: +$("#p-parallel").value,
     batch_size: +$("#p-batch").value,
     flash_attn: $("#p-fa").value,
+    cache_type_k: $("#p-ctk").value,
+    cache_type_v: $("#p-ctv").value,
     mlock: $("#p-mlock").checked,
     no_mmap: $("#p-nommap").checked,
     jinja: $("#p-jinja").checked,
@@ -1042,6 +1046,8 @@ function setParams(p) {
   $("#p-parallel").value = p.parallel;
   $("#p-batch").value = p.batch_size;
   $("#p-fa").value = p.flash_attn;
+  $("#p-ctk").value = p.cache_type_k || "";
+  $("#p-ctv").value = p.cache_type_v || "";
   $("#p-mlock").checked = p.mlock;
   $("#p-nommap").checked = p.no_mmap;
   $("#p-jinja").checked = p.jinja;

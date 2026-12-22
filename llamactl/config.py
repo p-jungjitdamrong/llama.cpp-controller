@@ -34,6 +34,11 @@ class LaunchParams:
     parallel: int = 1
     batch_size: int = 0  # 0 = llama.cpp default
     flash_attn: str = "auto"  # on | off | auto
+    # "" leaves llama.cpp's own default (f16). Anything else is handed to
+    # -ctk/-ctv, which is what makes a long context fit: the KV cache is the
+    # part that grows with the context, and the weights are not.
+    cache_type_k: str = ""
+    cache_type_v: str = ""
     mlock: bool = False
     no_mmap: bool = False
     jinja: bool = True

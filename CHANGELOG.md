@@ -10,6 +10,20 @@ an existing `config.json` is called out under **Changed**.
 ## [Unreleased]
 
 ### Added
+- **KV cache quantisation** (`-ctk` / `-ctv`, as *KV cache K* and *KV cache V*
+  in the launch form, and carried into the router preset). This is the lever
+  that makes a long context fit: the weights are a fixed cost, the KV cache is
+  the part that grows with the context, and on a 14 GB box it is what runs out
+  first. A 9B at 65,536 tokens needs 8.0 GB of f16 cache on top of 6.0 GB of
+  weights and the controller refuses to start it; at `q8_0` the same context
+  costs 4.2 GB and it starts and serves. Measured on a Vega 10 at depth 8,192,
+  `q8_0` for both costs about 5% of throughput (289.98 → 274.67 pp, 21.64 →
+  20.49 tg) and `q4_0` about 8% at generation. Quantising V wants flash
+  attention on rather than auto.
+- The memory estimate behind that refusal now knows the cache type, and sizes K
+  and V separately, so the two can differ. A quantised cache stores a block of
+  32 values plus its scale, so the cost per element is the block size over 32,
+  not a round fraction — `q8_0` is 34/32 bytes, not 1.
 - **Free the GPU before each image** (`sd_unload_llm`, on by default, with a
   switch in Settings). Resident chat models are unloaded before `sd-cli` starts
   and the router loads them again on the next request. On a shared-memory APU

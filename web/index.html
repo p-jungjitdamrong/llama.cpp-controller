@@ -89,6 +89,24 @@
           <select id="p-fa" class="input">
             <option value="auto">auto</option><option value="on">on</option><option value="off">off</option>
           </select></label>
+        <label>KV cache K <span class="hint">-ctk</span>
+          <select id="p-ctk" class="input">
+            <option value="">f16 (default)</option>
+            <option value="q8_0">q8_0</option>
+            <option value="q5_1">q5_1</option>
+            <option value="q5_0">q5_0</option>
+            <option value="q4_1">q4_1</option>
+            <option value="q4_0">q4_0</option>
+          </select></label>
+        <label>KV cache V <span class="hint">-ctv</span>
+          <select id="p-ctv" class="input">
+            <option value="">f16 (default)</option>
+            <option value="q8_0">q8_0</option>
+            <option value="q5_1">q5_1</option>
+            <option value="q5_0">q5_0</option>
+            <option value="q4_1">q4_1</option>
+            <option value="q4_0">q4_0</option>
+          </select></label>
         <label class="check"><input id="p-mlock" type="checkbox"> mlock</label>
         <label class="check"><input id="p-nommap" type="checkbox"> no-mmap</label>
         <label class="check"><input id="p-jinja" type="checkbox" checked> jinja</label>

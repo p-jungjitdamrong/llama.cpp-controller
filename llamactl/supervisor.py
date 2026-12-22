@@ -130,11 +130,31 @@ def estimate_footprint(model_path: str, params: LaunchParams) -> dict[str, int]:
     heads_kv = meta.get("n_head_kv") or heads
     head_dim = max(1, embd // max(1, heads))
     ctx = max(params.ctx_size or 4096, 512) * max(1, params.parallel)
-    kv = 2 * 2 * layers * ctx * heads_kv * head_dim  # K and V, fp16
+    # K and V are sized separately: they can be quantised to different types,
+    # and a V cache is the one that usually cannot be.
+    per_tok = layers * heads_kv * head_dim * (
+        kv_bytes(getattr(params, "cache_type_k", "")) +
+        kv_bytes(getattr(params, "cache_type_v", "")))
+    kv = int(ctx * per_tok)
 
     overhead = 350 * 1024**2  # compute buffers, runtime, http server
     return {"weights": weights, "kv_cache": kv, "overhead": overhead,
             "total": weights + kv + overhead}
+
+
+# How many bytes one cached element costs, per --cache-type. A quantised cache
+# stores a block of 32 values plus its scale (and offset, for the _1 kinds), so
+# the cost per element is the block size over 32 — not a round number.
+KV_BYTES = {
+    "": 2.0, "f32": 4.0, "f16": 2.0, "bf16": 2.0,
+    "q8_0": 34 / 32, "q5_1": 24 / 32, "q5_0": 22 / 32,
+    "q4_1": 20 / 32, "q4_0": 18 / 32,
+}
+
+
+def kv_bytes(cache_type: str) -> float:
+    """Bytes per cached element, falling back to f16 for a type we do not know."""
+    return KV_BYTES.get((cache_type or "").strip().lower(), 2.0)
 
 
 def router_section_name(path: Path, models_dir: Path) -> str | None:
@@ -266,6 +286,10 @@ class ServerInstance:
             ("threads", params.threads or None, shared and (shared.threads or None)),
             ("batch-size", params.batch_size or None, shared and (shared.batch_size or None)),
             ("flash-attn", params.flash_attn or None, shared and (shared.flash_attn or None)),
+            ("cache-type-k", params.cache_type_k or None,
+             shared and (shared.cache_type_k or None)),
+            ("cache-type-v", params.cache_type_v or None,
+             shared and (shared.cache_type_v or None)),
             *memory,
         ]
         return [f"{key} = {value}" for key, value, inherited in candidates
@@ -353,6 +377,10 @@ class ServerInstance:
             argv += ["-b", str(params.batch_size)]
         if params.flash_attn:
             argv += ["-fa", params.flash_attn]
+        if params.cache_type_k:
+            argv += ["-ctk", params.cache_type_k]
+        if params.cache_type_v:
+            argv += ["-ctv", params.cache_type_v]
         if supports_load_mode(self.cfg.llama_server_bin):
             # b13368 folded --mmap/--no-mmap/--mlock into one --load-mode
             argv += ["--load-mode", load_mode_for(params)]
