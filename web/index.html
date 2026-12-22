@@ -27,7 +27,7 @@
 
 <main class="layout">
   <nav class="sidenav" aria-label="Sections">
-      <button class="nav-item active" data-tab="overview">
+      <button class="nav-item" data-tab="overview" aria-current="page">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h6V3H3v10Zm0 8h6v-6H3v6Zm8 0h10V11H11v10Zm0-18v6h10V3H11Z"/></svg>
         <span>Overview</span>
       </button>
@@ -88,9 +88,9 @@
           <div class="panel-head">
             <h2>Models <span class="count" id="model-count"></span></h2>
             <div class="head-buttons">
-              <button id="btn-toggle-filter" class="btn small ghost" title="Filter models">⌕</button>
-              <button id="btn-toggle-dirs" class="btn small ghost" title="Where these came from">ⓘ</button>
-              <button id="btn-rescan" class="btn small ghost" title="Rescan model directories">⟳</button>
+              <button id="btn-toggle-filter" class="btn small ghost" title="Filter models" aria-label="Filter models">⌕</button>
+              <button id="btn-toggle-dirs" class="btn small ghost" title="Where these came from" aria-label="Where these came from">ⓘ</button>
+              <button id="btn-rescan" class="btn small ghost" title="Rescan model directories" aria-label="Rescan model directories">⟳</button>
             </div>
           </div>
           <input id="model-filter" class="input hidden" type="search" placeholder="Filter models…">
@@ -158,7 +158,7 @@
             <div id="img-body" hidden>
               <div class="img-bar">
                 <button id="img-help" class="btn small ghost" type="button"
-                        title="Show or hide the note under each setting">?</button>
+                        title="Show or hide the note under each setting" aria-label="Show or hide the note under each setting">?</button>
               </div>
               <div class="img-layout">
                 <form id="img-form" class="img-form">
@@ -292,9 +292,9 @@
         <h1>Models</h1>
         <p class="sec-sub">The library on this machine — what is installed, and what to install next.</p>
       </div>
-      <div class="seg" role="tablist">
-        <button class="seg-item active" data-sub="text" role="tab">Text</button>
-        <button class="seg-item" data-sub="images" role="tab">Images</button>
+      <div class="seg" role="group" aria-label="Which library">
+        <button class="seg-item" data-sub="text" aria-pressed="true">Text</button>
+        <button class="seg-item" data-sub="images" aria-pressed="false">Images</button>
       </div>
 
       <div class="sub-panel active" id="sub-text">
@@ -460,7 +460,7 @@
         <section class="sbox">
           <div class="sbox-head">
             <h4>Launch parameters</h4>
-            <button id="btn-help" class="btn small ghost" title="Explain each setting">?</button>
+            <button id="btn-help" class="btn small ghost" title="Explain each setting" aria-label="Explain each setting">?</button>
           </div>
           <p class="dim tiny">What every model is started with, unless it has settings
             of its own. Pick and start a model in

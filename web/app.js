@@ -1570,7 +1570,12 @@ $("#s-token-copy").onclick = () => {
 };
 $("#btn-manage-refresh").onclick = () => { loadModels(); loadExternal(); };
 function showSection(name) {
-  $$(".nav-item").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  // aria-current is what a screen reader reads as "you are here"; a class
+  // alone leaves the current section conveyed by colour only.
+  $$(".nav-item").forEach((t) => {
+    if (t.dataset.tab === name) t.setAttribute("aria-current", "page");
+    else t.removeAttribute("aria-current");
+  });
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   // the content pane scrolls, and a section opened from halfway down another
   // one should start at its own top rather than wherever the last one was
@@ -1592,7 +1597,8 @@ $$(".nav-item").forEach((tab) => {
 $$(".seg-item").forEach((seg) => {
   seg.onclick = () => {
     const group = seg.closest(".tab-panel");
-    group.querySelectorAll(".seg-item").forEach((s) => s.classList.toggle("active", s === seg));
+    group.querySelectorAll(".seg-item").forEach(
+      (s) => s.setAttribute("aria-pressed", String(s === seg)));
     group.querySelectorAll(".sub-panel").forEach(
       (p) => p.classList.toggle("active", p.id === `sub-${seg.dataset.sub}`));
     if (seg.dataset.sub === "images") loadImages();

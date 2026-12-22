@@ -36,6 +36,7 @@
   /* Fills */
   --fill: rgba(120, 120, 128, 0.2);
   --fill-2: rgba(120, 120, 128, 0.12);
+  --segment-selected: #ffffff;   /* the raised half of a segmented control */
   --fill-3: rgba(120, 120, 128, 0.08);
 
   /* System colours. The -fill variants carry white text and clear 4.5:1;
@@ -124,6 +125,7 @@
 
     --fill: rgba(120, 120, 128, 0.36);
     --fill-2: rgba(120, 120, 128, 0.24);
+    --segment-selected: #636366;
     --fill-3: rgba(120, 120, 128, 0.16);
 
     --accent: #4da2ff;
@@ -278,8 +280,10 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 .nav-item svg { width: 18px; height: 18px; flex: none;
                 fill: currentColor; opacity: 0.7; }
 .nav-item:hover { background: var(--fill-3); }
-.nav-item.active { background: var(--accent); color: #fff; font-weight: 600; }
-.nav-item.active svg { opacity: 1; }
+.nav-item[aria-current="page"] {
+  background: var(--fill-2); color: var(--accent-text); font-weight: 600;
+}
+.nav-item[aria-current="page"] svg { opacity: 1; }
 .nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .content { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
@@ -811,7 +815,7 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
   }
   .nav-item svg { width: 22px; height: 22px; }
   .nav-item:hover { background: none; }
-  .nav-item.active { background: none; color: var(--accent-text); }
+  .nav-item[aria-current="page"] { background: none; color: var(--accent-text); }
   .content { padding-bottom: 68px; }
   .footer { padding-bottom: 76px; }
 }
@@ -826,8 +830,8 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 
 /* Reduced transparency: drop the glass for an opaque surface. */
 @media (prefers-reduced-transparency: reduce) {
-  .topbar, .tabs { background: var(--bg-cell);
-                   -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .topbar, .sidenav { background: var(--bg-cell);
+                      -webkit-backdrop-filter: none; backdrop-filter: none; }
   .shot-modal::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
@@ -857,9 +861,12 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
   font: inherit; font-size: var(--text-subhead); color: var(--label);
   cursor: pointer;
 }
-.seg-item.active { background: var(--bg-cell); font-weight: 600;
-                   box-shadow: var(--shadow-raised); }
+.seg-item { position: relative; }
+.seg-item[aria-pressed="true"] { background: var(--segment-selected); font-weight: 600;
+                                 box-shadow: var(--shadow-raised); }
 .seg-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* 30px is the drawn height; the touch target has to reach 44. */
+.seg-item::before { content: ""; position: absolute; inset: -7px -4px; }
 
 .sub-panel { display: none; }
 .sub-panel.active { display: flex; flex-direction: column; gap: var(--space-4); }
