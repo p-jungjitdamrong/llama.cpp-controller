@@ -210,49 +210,15 @@
                   <div id="img-loras" class="img-refs">
                     <div class="img-refs-head">
                       <strong>LoRAs</strong>
-                      <label class="btn small ghost">
-                        Upload a file
-                        <input id="img-lora-input" type="file"
-                               accept=".safetensors,.gguf,.ckpt,.pt,.sft" hidden>
-                      </label>
                     </div>
-                    <p class="dim tiny">Small adapters that bend the model toward a style or a
-                      subject. Tick the ones to apply and set how hard each one pulls: 1.0 is
-                      the strength it was trained at, lower is subtler, and a negative weight
-                      pushes the other way. They have to match the base model — a LoRA built
-                      for SDXL does nothing to FLUX, and one built for a 9B does nothing to a
-                      4B of the same family.</p>
-                    <div class="img-lora-get">
-                      <select id="img-get-kind" class="input" title="where the file is installed">
-                        <option value="loras" selected>loras/</option>
-                        <option value="text_encoders">text_encoders/</option>
-                        <option value="diffusion_models">diffusion_models/</option>
-                        <option value="vae">vae/</option>
-                        <option value="checkpoints">checkpoints/</option>
-                      </select>
-                      <input id="img-lora-url" class="input" type="text" spellcheck="false"
-                             placeholder="a name to search for — or a huggingface.co link">
-                      <button id="img-lora-fetch" class="btn small" type="button">Fetch</button>
-                    </div>
-                    <p class="dim tiny">The folder on the left is where the file lands, so this
-                      installs a text encoder, VAE or diffusion model as readily as a LoRA — it
-                      also sets where the Upload button puts its file. Type a name to search
-                      Hugging Face, or paste a page, <code>blob</code> or <code>resolve</code>
-                      link to go straight to one repo; either way the controller does the
-                      downloading, so nothing passes through this browser. Searching for a
-                      LoRA looks only at repos tagged as adapters, which is why the same
-                      words find different things depending on the folder. Check the size
-                      before you pick: a repo lists every weight it holds, and a base model
-                      runs to gigabytes.</p>
-                    <div id="img-lora-pick" class="img-lora-pick" hidden></div>
+                    <p class="dim tiny">Tick the ones to apply and set how hard each one pulls:
+                      1.0 is the strength it was trained at, lower is subtler, and a negative
+                      weight pushes the other way. They have to match the base model. Install
+                      and remove them in <button class="linkish" data-goto="models">Models</button>.</p>
                     <div id="img-lora-list" class="img-lora-list"></div>
                     <p id="img-lora-empty" class="dim tiny" hidden>Nothing in <code>loras/</code>
-                      yet — fetch one by link, upload a file, or drop it in that folder.</p>
-                    <div class="img-lora-foot">
-                      <p id="img-lora-status" class="tiny" hidden></p>
-                      <button id="img-lora-stop" class="btn small danger" type="button"
-                              hidden>Stop download</button>
-                    </div>
+                      yet — install one in <button class="linkish"
+                      data-goto="models">Models</button>, or drop a file in that folder.</p>
                   </div>
 
                   <div class="params img-row">
@@ -326,88 +292,147 @@
         <h1>Models</h1>
         <p class="sec-sub">The library on this machine — what is installed, and what to install next.</p>
       </div>
-
-      <div class="manage-head">
-        <div class="storage" id="storage-info"></div>
-        <button id="btn-manage-refresh" class="btn small ghost">Rescan</button>
+      <div class="seg" role="tablist">
+        <button class="seg-item active" data-sub="text" role="tab">Text</button>
+        <button class="seg-item" data-sub="images" role="tab">Images</button>
       </div>
 
-      <div id="bench-panel" class="bench" hidden>
-        <div class="bench-head">
-          <strong id="bench-title">Benchmark</strong>
-          <span class="dim tiny" id="bench-note"></span>
-          <button id="bench-cancel" class="btn small danger" hidden>Stop</button>
-          <button id="bench-close" class="btn small ghost">Close</button>
+      <div class="sub-panel active" id="sub-text">
+
+        <div class="manage-head">
+          <div class="storage" id="storage-info"></div>
+          <button id="btn-manage-refresh" class="btn small ghost">Rescan</button>
         </div>
 
-        <div id="bench-setup" class="bench-setup">
-          <p class="dim tiny">Comma-separated values. Every combination is started once
-             and timed, so keep the list short. GPU layers is a count of layers, not a
-             percentage: anything at or above the model's layer count means all of them,
-             and those duplicates are merged. With more than one run per configuration
-             the first is measured and thrown away, because it pays for warm-up.</p>
-          <div class="sgrid">
-            <label>GPU layers <span class="hint" id="b-ngl-hint">-ngl</span>
-              <input id="b-ngl" class="input" type="text"></label>
-            <label>Threads <span class="hint">-t</span>
-              <input id="b-threads" class="input" type="text"></label>
-            <label>Context <span class="hint">-c</span>
-              <input id="b-ctx" class="input" type="text"></label>
-            <label>Batch <span class="hint">-b, blank to skip</span>
-              <input id="b-batch" class="input" type="text" placeholder=""></label>
-            <label>Flash attention <span class="hint">-fa, blank to skip</span>
-              <input id="b-fa" class="input" type="text" placeholder="auto, on, off"></label>
-            <label>Runs per configuration
-              <input id="b-repeats" class="input" type="number" min="1" max="9" value="1"></label>
+        <div id="bench-panel" class="bench" hidden>
+          <div class="bench-head">
+            <strong id="bench-title">Benchmark</strong>
+            <span class="dim tiny" id="bench-note"></span>
+            <button id="bench-cancel" class="btn small danger" hidden>Stop</button>
+            <button id="bench-close" class="btn small ghost">Close</button>
           </div>
-          <div class="bench-actions">
-            <button id="bench-start" class="btn primary">Run sweep</button>
-            <span class="dim tiny" id="bench-estimate"></span>
+
+          <div id="bench-setup" class="bench-setup">
+            <p class="dim tiny">Comma-separated values. Every combination is started once
+               and timed, so keep the list short. GPU layers is a count of layers, not a
+               percentage: anything at or above the model's layer count means all of them,
+               and those duplicates are merged. With more than one run per configuration
+               the first is measured and thrown away, because it pays for warm-up.</p>
+            <div class="sgrid">
+              <label>GPU layers <span class="hint" id="b-ngl-hint">-ngl</span>
+                <input id="b-ngl" class="input" type="text"></label>
+              <label>Threads <span class="hint">-t</span>
+                <input id="b-threads" class="input" type="text"></label>
+              <label>Context <span class="hint">-c</span>
+                <input id="b-ctx" class="input" type="text"></label>
+              <label>Batch <span class="hint">-b, blank to skip</span>
+                <input id="b-batch" class="input" type="text" placeholder=""></label>
+              <label>Flash attention <span class="hint">-fa, blank to skip</span>
+                <input id="b-fa" class="input" type="text" placeholder="auto, on, off"></label>
+              <label>Runs per configuration
+                <input id="b-repeats" class="input" type="number" min="1" max="9" value="1"></label>
+            </div>
+            <div class="bench-actions">
+              <button id="bench-start" class="btn primary">Run sweep</button>
+              <span class="dim tiny" id="bench-estimate"></span>
+            </div>
           </div>
+          <table class="mtable bench-table">
+            <thead><tr>
+              <th>Configuration</th><th class="num">Load</th><th class="num">Prompt</th>
+              <th class="num" id="bench-speed-head">Generate</th><th class="right">Use</th>
+            </tr></thead>
+            <tbody id="bench-rows"></tbody>
+          </table>
         </div>
-        <table class="mtable bench-table">
-          <thead><tr>
-            <th>Configuration</th><th class="num">Load</th><th class="num">Prompt</th>
-            <th class="num" id="bench-speed-head">Generate</th><th class="right">Use</th>
-          </tr></thead>
-          <tbody id="bench-rows"></tbody>
+
+        <table class="mtable">
+          <thead>
+            <tr>
+              <th>Model</th><th>Quant</th><th>Arch</th><th class="num">Size</th>
+              <th class="num">Ctx</th><th class="num">Best</th><th>Status</th>
+              <th class="right">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="manage-rows"><tr><td colspan="9" class="empty">loading…</td></tr></tbody>
         </table>
+
+        <div class="panel-head" style="margin-top:16px">
+          <h2>Other llama-server processes</h2>
+          <span class="dim tiny">started outside this controller</span>
+        </div>
+        <div id="external-list"><p class="empty">none</p></div>
+
+        <div class="panel-head" style="margin-top:16px">
+          <h2>Skipped files</h2>
+          <span class="dim tiny">found but not usable as a model</span>
+        </div>
+        <div id="skipped-list" class="drawer"></div>
+
+        <div class="sec-head sub"><h2>Download</h2></div>
+
+        <form id="hub-form" class="hub-search">
+          <input id="hub-query" class="input" type="search"
+                 placeholder="Search Hugging Face for GGUF models, or paste an org/repo id">
+          <button class="btn primary" type="submit">Search</button>
+        </form>
+        <p class="dim tiny" id="hub-dest">—</p>
+        <div id="hub-downloads"></div>
+        <div id="hub-results" class="hub-results">
+          <p class="empty">Search for a model to see its GGUF files and sizes.</p>
+        </div>
       </div>
 
-      <table class="mtable">
-        <thead>
-          <tr>
-            <th>Model</th><th>Quant</th><th>Arch</th><th class="num">Size</th>
-            <th class="num">Ctx</th><th class="num">Best</th><th>Status</th>
-            <th class="right">Actions</th>
-          </tr>
-        </thead>
-        <tbody id="manage-rows"><tr><td colspan="9" class="empty">loading…</td></tr></tbody>
-      </table>
+      <div class="sub-panel" id="sub-images">
+        <div class="panel">
+          <div class="panel-head"><h2>Install a file</h2>
+            <div class="head-buttons">
+              <label class="btn small ghost">
+                Upload a file
+                <input id="img-lora-input" type="file"
+                       accept=".safetensors,.gguf,.ckpt,.pt,.sft" hidden>
+              </label>
+            </div>
+          </div>
+          <div class="img-lora-get">
+            <select id="img-get-kind" class="input" title="where the file is installed">
+              <option value="loras" selected>loras/</option>
+              <option value="text_encoders">text_encoders/</option>
+              <option value="diffusion_models">diffusion_models/</option>
+              <option value="vae">vae/</option>
+              <option value="checkpoints">checkpoints/</option>
+            </select>
+            <input id="img-lora-url" class="input" type="text" spellcheck="false"
+                   placeholder="a name to search for — or a huggingface.co link">
+            <button id="img-lora-fetch" class="btn small" type="button">Fetch</button>
+          </div>
+          <p class="dim tiny">The folder on the left is where the file lands, so this
+            installs a text encoder, VAE or diffusion model as readily as a LoRA — it
+            also sets where the Upload button puts its file. Type a name to search
+            Hugging Face, or paste a page, <code>blob</code> or <code>resolve</code>
+            link to go straight to one repo; either way the controller does the
+            downloading, so nothing passes through this browser. Searching for a
+            LoRA looks only at repos tagged as adapters, which is why the same
+            words find different things depending on the folder. Check the size
+            before you pick: a repo lists every weight it holds, and a base model
+            runs to gigabytes.</p>
+          <div id="img-lora-pick" class="img-lora-pick" hidden></div>
+            <div class="img-lora-foot">
+              <p id="img-lora-status" class="tiny" hidden></p>
+              <button id="img-lora-stop" class="btn small danger" type="button"
+                      hidden>Stop download</button>
+            </div>
+          </div>
 
-      <div class="panel-head" style="margin-top:16px">
-        <h2>Other llama-server processes</h2>
-        <span class="dim tiny">started outside this controller</span>
-      </div>
-      <div id="external-list"><p class="empty">none</p></div>
-
-      <div class="panel-head" style="margin-top:16px">
-        <h2>Skipped files</h2>
-        <span class="dim tiny">found but not usable as a model</span>
-      </div>
-      <div id="skipped-list" class="drawer"></div>
-
-      <div class="sec-head sub"><h2>Download</h2></div>
-
-      <form id="hub-form" class="hub-search">
-        <input id="hub-query" class="input" type="search"
-               placeholder="Search Hugging Face for GGUF models, or paste an org/repo id">
-        <button class="btn primary" type="submit">Search</button>
-      </form>
-      <p class="dim tiny" id="hub-dest">—</p>
-      <div id="hub-downloads"></div>
-      <div id="hub-results" class="hub-results">
-        <p class="empty">Search for a model to see its GGUF files and sizes.</p>
+        <div class="panel">
+          <div class="panel-head"><h2>Installed</h2>
+            <span class="dim tiny" id="imgfiles-dir"></span>
+            <div class="head-buttons">
+              <button id="imgfiles-refresh" class="btn small ghost" type="button">Rescan</button>
+            </div>
+          </div>
+          <div id="imgfiles-list"><p class="empty">loading…</p></div>
+        </div>
       </div>
     </div>
 
@@ -490,7 +515,8 @@
                 <option value="q4_1">q4_1</option>
                 <option value="q4_0">q4_0</option>
               </select></label>
-            <label class="check"><input id="p-mlock" type="checkbox"> mlock</label>
+            <label class="check"><input id="p-ctxshift" type="checkbox"> context shift</label>
+          <label class="check"><input id="p-mlock" type="checkbox"> mlock</label>
             <label class="check"><input id="p-nommap" type="checkbox"> no-mmap</label>
             <label class="check"><input id="p-jinja" type="checkbox" checked> jinja</label>
             <label class="full">Extra args

@@ -416,6 +416,11 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 .mode-help { margin: 0 0 var(--space-3); }
 .hidden { display: none !important; }
 
+/* .btn and friends set display, which outranks the UA rule for [hidden] and
+ * leaves a hidden button on screen. State the intent once, for everything. */
+[hidden] { display: none !important; }
+
+
 #server-list { max-height: 42vh; overflow-y: auto; }
 .server { background: var(--fill-3); border-radius: var(--radius-md);
           padding: var(--space-2) var(--space-3); margin-bottom: 6px; }
@@ -837,3 +842,30 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 .img-lora-foot p { flex: 1; min-width: 0; }
 
 .img-bar { display: flex; justify-content: flex-end; margin-bottom: var(--space-2); }
+
+/* Segmented control: one page, two libraries. The system's own switch for
+ * picking between a small set of peers that share a screen. */
+.seg {
+  display: inline-flex; gap: 2px; padding: 2px; align-self: flex-start;
+  background: var(--fill-3); border-radius: var(--radius-md);
+}
+.seg-item {
+  border: 0; background: none; border-radius: calc(var(--radius-md) - 2px);
+  padding: 6px var(--space-4); min-height: 30px;
+  font: inherit; font-size: var(--text-subhead); color: var(--label);
+  cursor: pointer;
+}
+.seg-item.active { background: var(--bg-cell); font-weight: 600;
+                   box-shadow: var(--shadow-raised); }
+.seg-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.sub-panel { display: none; }
+.sub-panel.active { display: flex; flex-direction: column; gap: var(--space-4); }
+
+.drawer-group + .drawer-group { margin-top: var(--space-4); }
+.drawer-group .drawer-title { display: flex; align-items: baseline;
+                              gap: var(--space-2); margin-bottom: var(--space-2); }
+.file-row { display: flex; align-items: center; gap: var(--space-2);
+            padding: 6px 0; border-top: 0.5px solid var(--separator); }
+.file-row .fname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.file-row .fsize { flex: none; }

@@ -290,6 +290,8 @@ class ServerInstance:
              shared and (shared.cache_type_k or None)),
             ("cache-type-v", params.cache_type_v or None,
              shared and (shared.cache_type_v or None)),
+            ("context-shift", 1 if params.context_shift else None,
+             shared and (1 if shared.context_shift else None)),
             *memory,
         ]
         return [f"{key} = {value}" for key, value, inherited in candidates
@@ -381,6 +383,8 @@ class ServerInstance:
             argv += ["-ctk", params.cache_type_k]
         if params.cache_type_v:
             argv += ["-ctv", params.cache_type_v]
+        if params.context_shift:
+            argv.append("--context-shift")
         if supports_load_mode(self.cfg.llama_server_bin):
             # b13368 folded --mmap/--no-mmap/--mlock into one --load-mode
             argv += ["--load-mode", load_mode_for(params)]

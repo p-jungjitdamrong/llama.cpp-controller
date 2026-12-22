@@ -10,6 +10,18 @@ an existing `config.json` is called out under **Changed**.
 ## [Unreleased]
 
 ### Added
+- **One page for model files.** Downloading and managing them was spread over
+  two tabs and the Images form: text models were listed under Manage and
+  fetched under Download, while diffusion models, encoders, VAEs and LoRAs
+  could only be installed from inside the picture form, which is where you go
+  to make a picture, not to curate a library. Models now holds both, behind a
+  segmented control, and the image side lists every component folder with its
+  files, their sizes and a delete. The Images form keeps what belongs to one
+  picture: which components to use, and which LoRAs to apply at what weight.
+- **`--context-shift`**, off as llama.cpp has it. On, a full context no longer
+  stops the request: the oldest tokens are dropped to make room. This is not a
+  summary — the beginning of the conversation is gone and nothing says so,
+  which is why it is a switch rather than the default.
 - **KV cache quantisation** (`-ctk` / `-ctv`, as *KV cache K* and *KV cache V*
   in the launch form, and carried into the router preset). This is the lever
   that makes a long context fit: the weights are a fixed cost, the KV cache is

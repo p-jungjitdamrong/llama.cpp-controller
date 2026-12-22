@@ -39,6 +39,10 @@ class LaunchParams:
     # part that grows with the context, and the weights are not.
     cache_type_k: str = ""
     cache_type_v: str = ""
+    # Off, as llama.cpp has it. When the context fills this drops the oldest
+    # tokens to make room: the conversation carries on and the beginning of it
+    # is gone, with nothing said. Failing loudly is the better default.
+    context_shift: bool = False
     mlock: bool = False
     no_mmap: bool = False
     jinja: bool = True

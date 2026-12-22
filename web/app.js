@@ -956,6 +956,7 @@ const FIELD_HELP = {
   "p-batch": "How many prompt tokens are read at a time. This affects how fast the model reads your input, not how fast it answers. 0 uses the default.",
   "p-fa": "A faster attention implementation that also saves memory on long contexts. Leave it on auto and llama.cpp will use it where the backend supports it.",
   "p-ctk": "Stores the keys smaller than f16, which is how a long context is made to fit: the KV cache is the part that grows with the context, the weights are not. q8_0 roughly halves it and is the safe choice. Below q8_0 the recall of what is far back in the context starts to go.",
+  "p-ctxshift": "What happens when the context fills. Off, the request stops and says so. On, llama.cpp drops the oldest tokens to make room and carries on — note that this is not a summary: the start of the conversation is gone and nothing tells you it went. Leave it off unless you want a session that never ends and do not mind it forgetting where it began.",
   "p-ctv": "The same for the values. Quantising V needs flash attention — set it to on rather than auto if you change this, because a backend that quietly declines leaves you on f16 and the memory you were counting on will not be there.",
   "p-mlock": "Pin the weights in RAM so the system can never swap them out. Only worth it on a machine that has swap and stutters without it.",
   "p-nommap": "Read the whole file into RAM instead of memory-mapping it. Slower to start, but no page-fault pauses later.",
@@ -1027,6 +1028,7 @@ function getParams() {
     flash_attn: $("#p-fa").value,
     cache_type_k: $("#p-ctk").value,
     cache_type_v: $("#p-ctv").value,
+    context_shift: $("#p-ctxshift").checked,
     mlock: $("#p-mlock").checked,
     no_mmap: $("#p-nommap").checked,
     jinja: $("#p-jinja").checked,
@@ -1048,6 +1050,7 @@ function setParams(p) {
   $("#p-fa").value = p.flash_attn;
   $("#p-ctk").value = p.cache_type_k || "";
   $("#p-ctv").value = p.cache_type_v || "";
+  $("#p-ctxshift").checked = !!p.context_shift;
   $("#p-mlock").checked = p.mlock;
   $("#p-nommap").checked = p.no_mmap;
   $("#p-jinja").checked = p.jinja;
@@ -1574,7 +1577,7 @@ function showSection(name) {
   const pane = document.querySelector(".content");
   if (pane) pane.scrollTop = 0;
   // these two go stale quickly and are cheap, so they refresh on arrival
-  if (name === "models") { loadExternal(); loadModels(); }
+  if (name === "models") { loadExternal(); loadModels(); loadImages(); }
   if (name === "setup") loadSettings();
   if (name === "images") loadImages();
 }
@@ -1582,6 +1585,75 @@ function showSection(name) {
 $$(".nav-item").forEach((tab) => {
   tab.onclick = () => showSection(tab.dataset.tab);
 });
+
+// Models holds two libraries that have nothing to do with each other — the
+// chat models llama.cpp loads, and the parts an image is built from. A
+// segmented control is the switch; both halves manage files the same way.
+$$(".seg-item").forEach((seg) => {
+  seg.onclick = () => {
+    const group = seg.closest(".tab-panel");
+    group.querySelectorAll(".seg-item").forEach((s) => s.classList.toggle("active", s === seg));
+    group.querySelectorAll(".sub-panel").forEach(
+      (p) => p.classList.toggle("active", p.id === `sub-${seg.dataset.sub}`));
+    if (seg.dataset.sub === "images") loadImages();
+  };
+});
+
+$("#imgfiles-refresh").onclick = () => loadImages();
+
+/* The installed-components browser. Every folder sd-cli looks in, what is in
+ * it, and the one destructive thing you can do to a file. */
+const COMPONENT_LABEL = {
+  diffusion_models: "Diffusion models",
+  text_encoders: "Text encoders",
+  vae: "VAE",
+  loras: "LoRAs",
+  checkpoints: "Checkpoints",
+};
+
+function renderImageFiles(config) {
+  const dir = config?.sd_model_dir || "";
+  $("#imgfiles-dir").textContent = dir ? `under ${dir}` : "";
+  const components = config?.components || {};
+  const kinds = Object.keys(COMPONENT_LABEL).filter((k) => k in components);
+  if (!kinds.length) {
+    $("#imgfiles-list").innerHTML =
+      '<p class="empty">Nothing yet. Install a file above, or point the component ' +
+      'directory at an existing one in Setup.</p>';
+    return;
+  }
+  $("#imgfiles-list").innerHTML = kinds.map((kind) => {
+    const entries = components[kind] || [];
+    const rows = entries.length ? entries.map((e) => `
+      <div class="file-row">
+        <span class="fname">${escapeHtml(e.name)}</span>
+        <span class="dim tiny fsize">${weightSize(e.size)}</span>
+        <button type="button" class="btn small ghost imgfile-del"
+                data-name="${escapeHtml(e.name)}" data-kind="${kind}"
+                title="Delete this file">&times;</button>
+      </div>`).join("")
+      : '<p class="dim tiny">empty</p>';
+    return `<div class="drawer-group">
+      <div class="drawer-title">${COMPONENT_LABEL[kind]}
+        <span class="dim tiny">${entries.length}</span></div>
+      ${rows}</div>`;
+  }).join("");
+
+  $$(".imgfile-del").forEach((button) => {
+    button.onclick = async () => {
+      const { name, kind } = button.dataset;
+      if (!confirm(`Delete ${name} from ${kind}/?\n\n` +
+                   `The file is removed from the host. This cannot be undone.`)) return;
+      try {
+        await api("/api/images/component/delete",
+                  { method: "POST", body: JSON.stringify({ name, kind }) });
+        await loadImages();
+      } catch (err) {
+        alert(`Could not delete ${name}: ${err.message}`);
+      }
+    };
+  });
+}
 
 // the two halves of starting a model sit in different sections now, so each
 // says where the other is and takes you there
@@ -1654,6 +1726,7 @@ function installKind() {
 async function refreshLoraList() {
   const config = await api("/api/images/config");
   imgState.config = config;
+  renderImageFiles(config);
   // The destination can be any component folder, so a fetch may have added a
   // text encoder or a VAE: refill those too, keeping what is selected now
   // rather than snapping every dropdown back to the saved preset.
@@ -2072,6 +2145,7 @@ function applyImageSettings(p) {
 async function loadImages() {
   const config = await api("/api/images/config");
   imgState.config = config;
+  renderImageFiles(config);
   $("#img-disabled").hidden = config.enabled;
   $("#img-body").hidden = !config.enabled;
   if (!config.enabled) {
