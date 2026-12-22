@@ -793,7 +793,9 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
    * over label. Selection is the accent on the glyph, not a filled pill —
    * a filled row belongs to a sidebar, not to a tab bar. */
   .sidenav {
-    position: fixed; bottom: 0; left: 0; right: 0; z-index: 20;
+    /* top is inherited from the sticky desktop rule and would win over
+     * bottom on a fixed box, pinning the bar under the header instead. */
+    position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 20;
     flex-direction: row; justify-content: space-around; gap: 0;
     padding: 0; padding-bottom: env(safe-area-inset-bottom);
     border-radius: 0; box-shadow: none;
@@ -869,3 +871,28 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
             padding: 6px 0; border-top: 0.5px solid var(--separator); }
 .file-row .fname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .file-row .fsize { flex: none; }
+
+/* Chat and Logs own their whole page now that each is a section rather than a
+ * tab sharing the screen with the cards. A fixed 40vh box with dead space
+ * under it was right when something else was below; here the reading area
+ * takes what is left and the page ends where the window does. */
+#tab-chat.active, #tab-logs.active {
+  display: flex; flex-direction: column;
+  min-height: calc(100vh - 210px);
+}
+#tab-chat .chat-log, #tab-logs .log { flex: 1; height: auto; min-height: 220px; }
+#tab-chat .chat-form { flex: none; }
+
+/* The log controls are a row of unrelated things — pick a server, filter,
+ * autoscroll, clear — so they wrap rather than squeeze. */
+.log-head { align-items: center; }
+/* Push the trailing button to the right edge, not the checkbox before it —
+ * an auto margin on the checkbox eats the free space and wraps the button
+ * onto a line of its own. */
+#tab-logs .log-head #btn-clear-log { margin-left: auto; }
+
+@media (max-width: 900px) {
+  /* The bottom tab bar takes the space the viewport maths assumed. */
+  #tab-chat.active, #tab-logs.active { min-height: calc(100vh - 280px); }
+  #tab-logs .log-head #btn-clear-log { margin-left: 0; }
+}
