@@ -115,13 +115,10 @@ def estimate_footprint(model_path: str, params: LaunchParams) -> dict[str, int]:
     fast). The KV cache is 2 bytes per element for K and V across every layer,
     which at a large context can rival the model itself.
     """
-    from .gguf import read_metadata  # local import keeps module load cheap
+    from .gguf import model_size, read_metadata  # local import keeps module load cheap
 
     path = Path(model_path)
-    try:
-        weights = path.stat().st_size
-    except OSError:
-        weights = 0
+    weights = model_size(path)
     meta = read_metadata(path) if path.is_file() else {}
 
     layers = meta.get("n_layer") or 32
@@ -292,6 +289,12 @@ class ServerInstance:
              shared and (shared.cache_type_v or None)),
             ("context-shift", 1 if params.context_shift else None,
              shared and (1 if shared.context_shift else None)),
+            ("cpu-moe", 1 if (params.cpu_moe and not params.n_cpu_moe) else None,
+             shared and (1 if (shared.cpu_moe and not shared.n_cpu_moe) else None)),
+            ("n-cpu-moe", params.n_cpu_moe or None,
+             shared and (shared.n_cpu_moe or None)),
+            ("warmup", 0 if not params.warmup else None,
+             shared and (0 if not shared.warmup else None)),
             *memory,
         ]
         return [f"{key} = {value}" for key, value, inherited in candidates
@@ -385,6 +388,12 @@ class ServerInstance:
             argv += ["-ctv", params.cache_type_v]
         if params.context_shift:
             argv.append("--context-shift")
+        if params.n_cpu_moe > 0:
+            argv += ["-ncmoe", str(params.n_cpu_moe)]
+        elif params.cpu_moe:
+            argv.append("--cpu-moe")
+        if not params.warmup:
+            argv.append("--no-warmup")
         if supports_load_mode(self.cfg.llama_server_bin):
             # b13368 folded --mmap/--no-mmap/--mlock into one --load-mode
             argv += ["--load-mode", load_mode_for(params)]

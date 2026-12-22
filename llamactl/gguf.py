@@ -11,6 +11,7 @@ rather than materialised.
 
 from __future__ import annotations
 
+import re
 import struct
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -86,6 +87,41 @@ def _read_value(f: BinaryIO, vtype: int) -> Any:
         return _read_str(f)
     _skip_value(f, vtype)  # arrays are never kept
     return None
+
+
+SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def shard_paths(path: Path) -> list[Path]:
+    """Every file of a split model, given any one of its parts.
+
+    llama.cpp is handed the first part and opens the rest itself, so the rest
+    are just as resident as the first and have to be counted with it. A part
+    that is missing is left out: the caller sees the size of what is actually
+    on disk, which is what the memory estimate wants.
+    """
+    m = SHARD_RE.search(path.name)
+    if not m:
+        return [path]
+    total = int(m.group(2))
+    stem = path.name[: m.start()]
+    found = []
+    for i in range(1, total + 1):
+        part = path.with_name(f"{stem}-{i:05d}-of-{total:05d}{path.suffix}")
+        if part.is_file():
+            found.append(part)
+    return found or [path]
+
+
+def model_size(path: Path) -> int:
+    """Bytes a model occupies on disk, counting every part of a split one."""
+    total = 0
+    for part in shard_paths(path):
+        try:
+            total += part.stat().st_size
+        except OSError:
+            pass
+    return total
 
 
 def read_metadata(path: Path) -> dict[str, Any]:

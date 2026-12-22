@@ -43,6 +43,17 @@ class LaunchParams:
     # tokens to make room: the conversation carries on and the beginning of it
     # is gone, with nothing said. Failing loudly is the better default.
     context_shift: bool = False
+    # A Mixture-of-Experts model keeps its experts out of VRAM. With mmap on,
+    # only the experts a token actually routes to are read, so a model far
+    # larger than RAM still runs — at the speed of the disk it streams from.
+    # n_cpu_moe does the same for the first N layers only; 0 means all of them
+    # when cpu_moe is set, and none when it is not.
+    cpu_moe: bool = False
+    n_cpu_moe: int = 0
+    # llama.cpp runs an empty pass at startup to fault the weights in. On a
+    # model bigger than RAM that reads the whole file for nothing, so leave it
+    # off there.
+    warmup: bool = True
     mlock: bool = False
     no_mmap: bool = False
     jinja: bool = True

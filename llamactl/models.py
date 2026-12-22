@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .gguf import read_metadata
+from .gguf import model_size, read_metadata
 
 MAX_DEPTH = 5
 # directories that never hold models but are expensive to walk
@@ -112,7 +112,8 @@ class ModelIndex:
                         "path": str(path),
                         "name": path.name,
                         "dir": str(path.parent),
-                        "size": stat.st_size,
+                        # a split model is as big as all of its parts
+                        "size": model_size(path) if shard else stat.st_size,
                         "mtime": stat.st_mtime,
                         "sharded": bool(shard),
                         "repo": _hf_repo(path),
