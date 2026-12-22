@@ -1465,7 +1465,7 @@ $("#btn-start").onclick = async () => {
   };
   try {
     await api("/api/server/start", { method: "POST", body: JSON.stringify(body) });
-    document.querySelector('.tab[data-tab="logs"]').click();
+    showSection("logs");
   } catch (err) {
     // 507 means it should fit but does not — let the user override knowingly
     if (err.status === 507 && confirm(`${err.message}\n\nStart it anyway?`)) {
@@ -1474,7 +1474,7 @@ $("#btn-start").onclick = async () => {
           method: "POST",
           body: JSON.stringify({ ...body, force: true }),
         });
-        document.querySelector('.tab[data-tab="logs"]').click();
+        showSection("logs");
       } catch (retry) {
         alert(`Failed to start: ${retry.message}`);
       }
@@ -1566,15 +1566,27 @@ $("#s-token-copy").onclick = () => {
     .catch(() => alert($("#s-token").value));
 };
 $("#btn-manage-refresh").onclick = () => { loadModels(); loadExternal(); };
-$$(".tab").forEach((tab) => {
-  tab.onclick = () => {
-    $$(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab.dataset.tab}`));
-    // process list is cheap and goes stale quickly — refresh when it is opened
-    if (tab.dataset.tab === "manage") loadExternal();
-    if (tab.dataset.tab === "settings") loadSettings();
-    if (tab.dataset.tab === "images") loadImages();
-  };
+function showSection(name) {
+  $$(".nav-item").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  // the content pane scrolls, and a section opened from halfway down another
+  // one should start at its own top rather than wherever the last one was
+  const pane = document.querySelector(".content");
+  if (pane) pane.scrollTop = 0;
+  // these two go stale quickly and are cheap, so they refresh on arrival
+  if (name === "models") { loadExternal(); loadModels(); }
+  if (name === "setup") loadSettings();
+  if (name === "images") loadImages();
+}
+
+$$(".nav-item").forEach((tab) => {
+  tab.onclick = () => showSection(tab.dataset.tab);
+});
+
+// the two halves of starting a model sit in different sections now, so each
+// says where the other is and takes you there
+$$("[data-goto]").forEach((link) => {
+  link.onclick = () => showSection(link.dataset.goto);
 });
 
 /* ------------------------------------------------------------------ images */

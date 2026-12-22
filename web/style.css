@@ -254,12 +254,62 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 
 /* ------------------------------------------------------------- layout ---- */
 .layout {
-  display: grid; grid-template-columns: 340px minmax(0, 1fr);
+  display: grid; grid-template-columns: 228px minmax(0, 1fr);
   gap: var(--space-4); padding: var(--space-4); align-items: start;
 }
-.sidebar { display: flex; flex-direction: column; gap: var(--space-4);
-           position: sticky; top: 68px; }
+
+/* The source list: a macOS sidebar, one row per section. Selection is a
+ * filled rounded rect rather than a tinted label, which is what the system
+ * does and what makes the current section readable at a glance. */
+.sidenav {
+  position: sticky; top: 68px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--space-2);
+  background: var(--bg-cell); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-raised);
+}
+.nav-item {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: 7px var(--space-3); min-height: var(--hit, 36px);
+  border: 0; border-radius: var(--radius-md); background: none;
+  color: var(--label); font: inherit; font-size: var(--text-body);
+  text-align: left; cursor: pointer;
+}
+.nav-item svg { width: 18px; height: 18px; flex: none;
+                fill: currentColor; opacity: 0.7; }
+.nav-item:hover { background: var(--fill-3); }
+.nav-item.active { background: var(--accent); color: #fff; font-weight: 600; }
+.nav-item.active svg { opacity: 1; }
+.nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .content { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+
+/* Every section says what it is. The subtitle carries the one sentence that
+ * used to be scattered through the panels below it. */
+.sec-head { margin-bottom: 0; }
+.sec-head h1 { font-size: var(--text-title-2); margin: 0; }
+.sec-head.sub { margin-top: var(--space-4); }
+.sec-head.sub h2 { font-size: var(--text-title-3); margin: 0; }
+.sec-sub { color: var(--label-3); font-size: var(--text-subhead); margin: 2px 0 0; }
+
+/* Overview puts the library next to the one button that acts on it. */
+.ov-run { display: grid; grid-template-columns: minmax(0, 1fr) 300px;
+          gap: var(--space-4); align-items: start; }
+.ov-start { display: flex; flex-direction: column; gap: var(--space-3); }
+.ov-start .cmd { margin: 0; }
+
+/* A link that goes to another section, drawn as a link rather than a button
+ * because it navigates and changes nothing. */
+.linkish {
+  border: 0; background: none; padding: 0; font: inherit;
+  color: var(--accent-text); cursor: pointer; text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.linkish:hover { text-decoration-thickness: 2px; }
+
+.sbox-head { display: flex; align-items: center; justify-content: space-between;
+             gap: var(--space-2); }
+.sbox-head h4 { margin: 0; }
 
 .panel {
   background: var(--bg-cell); border-radius: var(--radius-lg);
@@ -396,17 +446,6 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
 .dot-state.on { background: var(--green); }
 
 /* --------------------------------------------------------------- tabs ---- */
-.tabs { display: flex; gap: var(--space-1); border-bottom: 0.5px solid var(--separator);
-        overflow-x: auto; scrollbar-width: none; }
-.tabs::-webkit-scrollbar { display: none; }
-.tab {
-  background: none; border: none; border-bottom: 2px solid transparent;
-  color: var(--label-2); padding: var(--space-2) var(--space-4); cursor: pointer;
-  font-size: var(--text-footnote); font-family: inherit; font-weight: 500;
-  white-space: nowrap; min-height: 36px;
-}
-.tab:hover { color: var(--label); }
-.tab.active { color: var(--accent-text); border-bottom-color: var(--accent); font-weight: 600; }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
 
@@ -737,26 +776,35 @@ input[type="checkbox"] { accent-color: var(--accent-fill); width: 15px; height: 
   :root { --hit: 44px; }          /* accessibility.md › Mobility */
 
   .layout { grid-template-columns: 1fr; padding: var(--space-3); gap: var(--space-3); }
-  .sidebar { position: static; }
+  .ov-run { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
   .img-layout { grid-template-columns: 1fr; }
   .settings { grid-template-columns: 1fr; }
   .params, .sgrid { grid-template-columns: 1fr; }
   .btn.small { min-height: 32px; }
 
-  /* The tab strip becomes a bottom tab bar on its own glass layer. */
-  .tabs {
+  /* Below 900px the source list becomes an iOS tab bar: same six
+   * destinations, pinned to the bottom edge on its own glass layer, icon
+   * over label. Selection is the accent on the glyph, not a filled pill —
+   * a filled row belongs to a sidebar, not to a tab bar. */
+  .sidenav {
     position: fixed; bottom: 0; left: 0; right: 0; z-index: 20;
-    justify-content: space-around; gap: 0; border-bottom: 0;
+    flex-direction: row; justify-content: space-around; gap: 0;
+    padding: 0; padding-bottom: env(safe-area-inset-bottom);
+    border-radius: 0; box-shadow: none;
     border-top: 0.5px solid var(--separator);
     background: var(--glass);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
     backdrop-filter: saturate(180%) blur(20px);
-    padding-bottom: env(safe-area-inset-bottom);
   }
-  .tab { flex: 1; min-height: 50px; border-bottom: 0; padding: var(--space-2) 4px;
-         font-size: var(--text-caption-2); }
-  .tab.active { border-bottom: 0; }
+  .nav-item {
+    flex: 1; flex-direction: column; gap: 2px;
+    min-height: 50px; padding: var(--space-2) 4px; border-radius: 0;
+    font-size: var(--text-caption-2); text-align: center;
+  }
+  .nav-item svg { width: 22px; height: 22px; }
+  .nav-item:hover { background: none; }
+  .nav-item.active { background: none; color: var(--accent-text); }
   .content { padding-bottom: 68px; }
   .footer { padding-bottom: 76px; }
 }
