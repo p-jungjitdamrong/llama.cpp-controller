@@ -956,6 +956,9 @@ const FIELD_HELP = {
   "p-batch": "How many prompt tokens are read at a time. This affects how fast the model reads your input, not how fast it answers. 0 uses the default.",
   "p-fa": "A faster attention implementation that also saves memory on long contexts. Leave it on auto and llama.cpp will use it where the backend supports it.",
   "p-ctk": "Stores the keys smaller than f16, which is how a long context is made to fit: the KV cache is the part that grows with the context, the weights are not. q8_0 roughly halves it and is the safe choice. Below q8_0 the recall of what is far back in the context starts to go.",
+  "p-cpumoe": "Where a Mixture-of-Experts model keeps its experts. Off, they follow the GPU layer count like any other weight. On, they stay on the CPU and are read through the memory map, so only the experts a token actually routes to are touched — which is what lets a model far larger than RAM run at all. It runs at the speed of the disk underneath, so it is a way to fit a model, not a way to make one fast.",
+  "p-ncpumoe": "Do it for the first N layers only. Use it when all of them is more than you need: the layers left over keep their experts wherever the GPU layer count puts them.",
+  "p-warmup": "llama.cpp runs one empty pass at startup so the weights are faulted in and the first real request is not the slow one. On a model bigger than RAM that pass reads the whole file to no purpose, so turn it off there.",
   "p-ctxshift": "What happens when the context fills. Off, the request stops and says so. On, llama.cpp drops the oldest tokens to make room and carries on — note that this is not a summary: the start of the conversation is gone and nothing tells you it went. Leave it off unless you want a session that never ends and do not mind it forgetting where it began.",
   "p-ctv": "The same for the values. Quantising V needs flash attention — set it to on rather than auto if you change this, because a backend that quietly declines leaves you on f16 and the memory you were counting on will not be there.",
   "p-mlock": "Pin the weights in RAM so the system can never swap them out. Only worth it on a machine that has swap and stutters without it.",
@@ -1029,6 +1032,10 @@ function getParams() {
     cache_type_k: $("#p-ctk").value,
     cache_type_v: $("#p-ctv").value,
     context_shift: $("#p-ctxshift").checked,
+    cpu_moe: $("#p-cpumoe").value !== "off",
+    n_cpu_moe: $("#p-cpumoe").value === "n"
+      ? (parseInt($("#p-ncpumoe").value, 10) || 0) : 0,
+    warmup: $("#p-warmup").checked,
     mlock: $("#p-mlock").checked,
     no_mmap: $("#p-nommap").checked,
     jinja: $("#p-jinja").checked,
@@ -1051,6 +1058,10 @@ function setParams(p) {
   $("#p-ctk").value = p.cache_type_k || "";
   $("#p-ctv").value = p.cache_type_v || "";
   $("#p-ctxshift").checked = !!p.context_shift;
+  $("#p-cpumoe").value = p.n_cpu_moe ? "n" : (p.cpu_moe ? "all" : "off");
+  $("#p-ncpumoe").value = p.n_cpu_moe || "";
+  $("#p-warmup").checked = p.warmup !== false;
+  syncCpuMoe();
   $("#p-mlock").checked = p.mlock;
   $("#p-nommap").checked = p.no_mmap;
   $("#p-jinja").checked = p.jinja;
@@ -1534,6 +1545,7 @@ $("#btn-toggle-filter").onclick = () => {
 };
 $("#model-filter").oninput = renderModels;
 $("#log-filter").oninput = renderLogs;
+$("#p-cpumoe").onchange = syncCpuMoe;
 $("#log-instance").onchange = renderLogs;
 $("#chat-instance").onchange = updateChatModels;
 $("#btn-clear-log").onclick = () => { state.logs = []; renderLogs(); };
@@ -1569,6 +1581,11 @@ $("#s-token-copy").onclick = () => {
     .catch(() => alert($("#s-token").value));
 };
 $("#btn-manage-refresh").onclick = () => { loadModels(); loadExternal(); };
+function syncCpuMoe() {
+  const wrap = $("#p-ncpumoe-wrap");
+  if (wrap) wrap.hidden = $("#p-cpumoe").value !== "n";
+}
+
 function showSection(name) {
   // aria-current is what a screen reader reads as "you are here"; a class
   // alone leaves the current section conveyed by colour only.

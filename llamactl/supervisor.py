@@ -135,8 +135,20 @@ def estimate_footprint(model_path: str, params: LaunchParams) -> dict[str, int]:
     kv = int(ctx * per_tok)
 
     overhead = 350 * 1024**2  # compute buffers, runtime, http server
-    return {"weights": weights, "kv_cache": kv, "overhead": overhead,
-            "total": weights + kv + overhead}
+
+    # Weights handed to a device are copied into its buffer and are resident
+    # for good. The rest, when the file is mapped and not locked, stays
+    # file-backed: the kernel reads a page when a tensor is touched and drops
+    # it again under pressure, so those bytes need disk, not RAM. That is what
+    # lets a model larger than the machine run at all — at the speed of the
+    # disk it streams from, which is the caller's trade to make, not ours.
+    mapped = not params.no_mmap and not params.mlock
+    gpu_share = min(1.0, max(0, params.n_gpu_layers) / max(1, layers))
+    resident = int(weights * gpu_share) if mapped else weights
+    streamed = weights - resident
+    return {"weights": weights, "resident": resident, "streamed": streamed,
+            "kv_cache": kv, "overhead": overhead,
+            "total": resident + kv + overhead}
 
 
 # How many bytes one cached element costs, per --cache-type. A quantised cache
@@ -207,7 +219,15 @@ def load_mode_for(params: LaunchParams) -> str:
     """The `--load-mode` value matching the old no_mmap/mlock pair."""
     if params.no_mmap:
         return "mlock" if params.mlock else "none"
-    return "mmap+mlock" if params.mlock else "auto"
+    if params.mlock:
+        return "mmap+mlock"
+    # "auto" is documented as mmap unless a device refuses it, but with the
+    # Vulkan backend present it reads the file into RAM even at -ngl 0. The
+    # same model, same free memory: auto was killed by the OOM killer, mmap
+    # served in 10 s holding 0.5 GB with the weights file-backed. With no
+    # layers on a device there is nothing that can refuse the mapping, so ask
+    # for it rather than leaving the choice open.
+    return "mmap" if params.n_gpu_layers <= 0 else "auto"
 
 
 class ServerInstance:
@@ -842,13 +862,22 @@ class SupervisorPool:
                 fit = self.check_memory(resolved, params)
                 if not fit["fits"] and not force:
                     gb = 1024**3
+                    streamed = fit.get("streamed", 0)
+                    tail = (
+                        f" A further {streamed / gb:.1f} GB is read from disk as "
+                        f"the model needs it and is not counted here."
+                        if streamed else
+                        " Turning off no-mmap and mlock would let the weights "
+                        "stream from disk instead of filling RAM."
+                    )
                     raise MemoryError(
                         f"{model.name} needs about {fit['total'] / gb:.1f} GB "
-                        f"({fit['weights'] / gb:.1f} GB weights + "
-                        f"{fit['kv_cache'] / gb:.1f} GB KV cache at {params.ctx_size} "
-                        f"context) and only {fit['budget'] / gb:.1f} GB is spare "
-                        f"({fit['committed'] / gb:.1f} GB is already promised to "
-                        f"running models). Stop one, lower the context, or override."
+                        f"({fit.get('resident', fit['weights']) / gb:.1f} GB resident "
+                        f"weights + {fit['kv_cache'] / gb:.1f} GB KV cache at "
+                        f"{params.ctx_size} context) and only {fit['budget'] / gb:.1f} "
+                        f"GB is spare ({fit['committed'] / gb:.1f} GB is already "
+                        f"promised to running models). Stop one, lower the context, "
+                        f"or override.{tail}"
                     )
 
             port, note = await self._allocate_port(params)

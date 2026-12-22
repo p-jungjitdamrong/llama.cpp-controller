@@ -515,8 +515,17 @@
                 <option value="q4_1">q4_1</option>
                 <option value="q4_0">q4_0</option>
               </select></label>
+            <label>Experts on CPU
+              <select id="p-cpumoe" class="input">
+                <option value="off">off (experts follow the GPU layers)</option>
+                <option value="all">all layers</option>
+                <option value="n">first N layers…</option>
+              </select></label>
+            <label id="p-ncpumoe-wrap" hidden>How many layers
+              <input id="p-ncpumoe" class="input" type="number" min="1" max="999"></label>
             <label class="check"><input id="p-ctxshift" type="checkbox"> context shift</label>
-          <label class="check"><input id="p-mlock" type="checkbox"> mlock</label>
+            <label class="check"><input id="p-warmup" type="checkbox" checked> warm up on start</label>
+            <label class="check"><input id="p-mlock" type="checkbox"> mlock</label>
             <label class="check"><input id="p-nommap" type="checkbox"> no-mmap</label>
             <label class="check"><input id="p-jinja" type="checkbox" checked> jinja</label>
             <label class="full">Extra args
