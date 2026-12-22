@@ -94,7 +94,7 @@ directories or currently being served.
 
 <div align="center">
 
-<img src="docs/dashboard-manage.png" alt="The Manage tab listing every discovered GGUF with quantisation, architecture, size and state" width="100%">
+<img src="docs/dashboard-manage.png" alt="Models, listing every discovered GGUF with quantisation, architecture, size and state" width="100%">
 
 <sub>Every GGUF the controller can see, with what is running, what starts on boot, and how much disk is left.</sub>
 
@@ -130,9 +130,14 @@ a token that the dashboard, the API and any OpenAI-compatible client can use as
 that off behind a reverse proxy). If the token is ever lost it is still in
 `config.json`, and `python -m llamactl --no-auth` starts without it.
 
-**Settings in the panel.** Binary path, model directories, defaults for new
-models and retention are editable in a Settings tab instead of by hand in
-`config.json`.
+**Settings in the panel.** Binary path, model directories, launch parameters,
+defaults for new models and retention are editable under **Setup** instead of by
+hand in `config.json`.
+
+**Six sections, not one screen.** Overview is the machine and what to run on it;
+Chat and Images are what you do with it; Models is the library, text and image
+alike, with downloading beside what it downloads; Logs is the output; Setup is
+every knob. The nav is a source list on a desktop and a tab bar on a phone.
 
 **Explains itself.** Every launch flag carries a plain-language note under the
 field — what it does, and the part that surprises people. `-np` divides the
@@ -295,7 +300,7 @@ you start a model.
 | POST | `/api/images/upload` · `delete` | store a reference image / remove one from the gallery |
 | GET | `/api/images/file/{name}` | fetch a generated picture |
 
-Installing a component needs no shell: the Images tab takes a Hugging Face link
+Installing a component needs no shell: **Models › Images** takes a Hugging Face link
 (`https://huggingface.co/owner/name`, a `blob` or `resolve` link to one file, or
 just `owner/name`) — or a plain name to search for — and downloads it into the
 folder picked beside the box —
@@ -373,9 +378,9 @@ model per request, so it lists them all.
 checkpoints under `checkpoints/` (SD 1.x/SDXL, run with `-m`), by path, filename
 or stem; anything else falls back to the last diffusion model used, because
 callers send whatever their config happens to say. Any other field of the
-Images tab (`steps`, `cfg_scale`, `seed`, `sampling_method`, `scheduler`,
+Images panel (`steps`, `cfg_scale`, `seed`, `sampling_method`, `scheduler`,
 `loras`, `negative_prompt`) can be sent too; what is left out comes from the
-tab's last run for a diffusion model, or from the defaults for a checkpoint.
+panel's last run for a diffusion model, or from the defaults for a checkpoint.
 `loras` may name files by stem (`[{"path": "lcm-lora-sdv1-5", "weight": 1}]`).
 An edit sent to a checkpoint, which has no reference-image input, becomes
 img2img from the first picture (`-i`, `strength` 0.75 unless given). `size` is `WIDTHxHEIGHT`. `n` is capped at
